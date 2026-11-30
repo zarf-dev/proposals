@@ -75,7 +75,8 @@ components:
             sbom:
               format: cyclonedx-json
               source:
-                ociReferrer: {}
+                oci:
+                  referrer: {}
 
           - platform: linux/arm64
             digest: sha256:image-arm64
@@ -146,7 +147,7 @@ Allow each platform-specific image manifest entry to provide an SBOM through `sb
 
 #### Phase 2: Retrieve SBOMs from OCI sources
 
-Support OCI-native SBOM retrieval from registry referrers. `ociReferrer` is one logical SBOM source: Zarf uses the OCI Referrers API when available and the standard referrers-tag mechanism as the discovery fallback. Retrieved documents continue to be preserved in the package's existing `sboms/` representation; this phase does not require changing package storage. Pinned referrers must identify the selected image manifest. Unpinned discovery must find exactly one matching referrer for that manifest.
+Support OCI-native SBOM retrieval from registry referrers. Using the OCI Referrers API when available and the standard referrers-tag mechanism as the discovery fallback. Retrieved documents continue to be preserved in the package's existing `sboms/` representation. Pinned referrers must identify the selected image manifest. Unpinned discovery must find exactly one matching referrer for that manifest.
 
 #### Phase 3: Publish SBOMs with images
 
@@ -163,7 +164,7 @@ Format-specific decoding is required before a supplier document is accepted. Dec
 Each `images[].manifests[]` entry contains a required `platform`, an optional image manifest `digest`, and an optional `sbom`. When present, `digest` pins the platform-specific image manifest. When omitted, Zarf resolves it during package creation. The `sbom` contains a supported `format` and exactly one source:
 
 - `local.path` for a local SBOM document.
-- `ociReferrer.digest` for an optionally pinned SBOM referrer in the image repository. The referrer source uses the OCI Referrers API when available and the standard referrers-tag mechanism as a fallback; these are discovery mechanisms for one source, not separate source types.
+- `oci.referrer.digest` for an optionally pinned SBOM referrer in the image repository. The referrer source uses the OCI Referrers API when available and the standard referrers-tag mechanism as a fallback; these are discovery mechanisms for one source, not separate source types.
 
 For an OCI referrer, Zarf requires the artifact's `subject` to match the resolved image manifest digest. Without a pinned referrer digest, Zarf accepts exactly one matching referrer and fails on zero or multiple matches, regardless of whether it was discovered through the Referrers API or the referrers-tag fallback. A manifest entry without `sbom` uses Syft unless the existing SBOM-skip option is enabled. One entry's SBOM must not implicitly apply to another platform.
 
@@ -196,7 +197,7 @@ For every packaged image manifest, deployment reads the matching `subject.kind: 
 ### Test Plan
 
 - Phase 1 tests cover manifest-level platform and digest mappings, including pinned and omitted digests; local SBOM retrieval; format decoding; exact-byte preservation in the package's `sboms/` representation; recording `BuildData.SBOMs` entries for supplier-provided and fallback-generated SBOMs; skip behavior for fallback generation; explicit supplier SBOMs remaining effective when generation is skipped; aliases; final packaged manifests; source and origin metadata; conflicting mappings; and rejection of cross-platform reuse.
-- Phase 2 tests cover OCI-layout retrieval, pinned and unpinned registry referrer retrieval, Referrers API and referrers-tag fallback behavior, subject mismatches, zero or multiple matches, malformed responses, and invalid digests.
+- Phase 2 tests cover pinned and unpinned `oci.referrer` retrieval, Referrers API and referrers-tag fallback behavior, subject mismatches, zero or multiple matches, malformed responses, and invalid digests.
 - Phase 3 tests cover subject-bound publication, idempotent repeated publication, preservation of unrelated referrers, and deployment failure when publication cannot be confirmed.
 - Cross-cutting validation tests cover declared versus validated associations, format/media-type handling, and the boundary between association validation and SBOM semantic correctness.
 - Compatibility tests cover creation of `BuildData.VersionRequirements`, deployment rejection by an older CLI, and preservation of SBOM observations during schema conversion.
