@@ -92,9 +92,21 @@ components:
                   path: ./sboms/app-arm64.json
 ```
 
-Each `manifests[]` entry requires a `platform` object with nonempty `os` and `architecture` fields. `digest` is optional: a supplied digest pins a manifest matching that platform; otherwise, Zarf resolves the image reference for the declared OS and architecture. Resolution must identify exactly one matching manifest. Authors must supply a digest when several manifests share that pair. Supplier SBOMs for a multi-platform image require one entry per packaged platform.
+Existing image-reference semantics establish the packaged image graph.
 
-The selected image manifest digest is the association key for SBOM retrieval and publication. Reusing a supplier document for another platform requires a separate declaration.
+| `images[].name` reference | Packaged content |
+| --- | --- |
+| Tag resolving to an image index | Resolve the platform-specific image using existing package architecture selection, currently Linux plus the package architecture. |
+| Image manifest digest | Package that exact manifest. |
+| Image index digest | Preserve the referenced index and all its members, including platforms outside the package architecture. |
+
+`manifests[]` provides platform-specific digest constraints and SBOM associations for these images. Each entry requires nonempty `platform.os` and `platform.architecture`. Its optional `digest` identifies an image manifest, distinct from an index digest. A supplied pin must match the declared platform. Without one, the declaration must resolve to exactly one matching image manifest.
+
+For tag-based references, an applicable explicit pin selects the immutable image manifest directly from the same repository. For digest-based references, a declaration must match the referenced image manifest or a manifest reachable through the referenced index. This preserves the exact content identified by `images[].name`. A conflicting platform or digest fails package creation.
+
+Supplier mappings for a preserved index may cover any subset of its retained image manifests. When several members share an OS/architecture pair, a mapping's digest selects the manifest receiving the supplier document. Other retained manifests follow the normal generation behavior defined under [SBOM selection](#sbom-selection).
+
+The resolved image manifest digest is the association key for SBOM retrieval and publication. Reusing a supplier document for another platform requires a separate declaration.
 
 ```go
 type Image struct {
@@ -162,13 +174,13 @@ As a downstream scanner or operator, I want the preserved SBOM to remain attache
 
 #### Mutable image references
 
-**Risk:** When `manifests[].digest` is omitted, the same tag or image index may resolve to different platform-specific image content across package creations.
+**Risk:** A tag-based image reference without an applicable manifest pin may resolve to different image content across package creations.
 
-**Mitigation:** Authors can pin `manifests[].digest` for reproducible image selection. Resolved identities in build data provide traceability for each package.
+**Mitigation:** Authors can pin a platform-specific manifest or reference an immutable image index. Resolved identities in build data provide traceability for each package.
 
 #### SBOM correctness and completeness
 
-**Risk:** A supplier SBOM may be validly encoded and correctly associated with an image while still being incomplete, inaccurate, or intentionally misleading. A valid signature proves that a trusted signer made or approved the claim; it does not prove that the claim is semantically correct.
+**Risk:** A supplier SBOM may be validly encoded and correctly associated with an image while still being incomplete, inaccurate, or intentionally misleading. A valid signature proves that a trusted signer made or approved the claim. It does not prove that the claim is semantically correct.
 
 **Mitigation:** Zarf validates source integrity, format validity, and image association to a defined extent, but cannot generally prove that an SBOM truthfully or completely describes an image. Preserve supplier bytes and source evidence, distinguish a declared association from an independently validated association, and do not present association validation as content-correctness validation. Downstream consumers remain responsible for trust and completeness policy.
 
@@ -198,12 +210,12 @@ Publish preserved image SBOMs as subject-bound artifacts during deployment, supp
 
 #### Image SBOM sources
 
-An optional `sbom` declaration contains a supported `format` and exactly one source:
+An optional `sbom` declaration contains a supported `format` and chooses exactly one of the following sources.
 
-- `local.path` for a local SBOM document; the path must be nonempty.
+- `local.path` for a local SBOM document. The path must be nonempty.
 - `oci.referrer` for an SBOM artifact in the image repository, selected by `artifactType`, pinned by `digest`, or constrained by both.
 
-For each resolved image manifest, Zarf uses the declared supplier document when present; otherwise, it generates one via the current Syft integration unless the existing SBOM-skip option is enabled. Explicit supplier inputs remain required when generation is skipped. Zarf reports skipped generation, and images without a document have no SBOM record. Existing component generation and skip behavior remain unchanged.
+For every retained image manifest, including those without a `manifests[]` entry, Zarf uses the declared supplier document when present. Otherwise, it generates one via the current Syft integration unless the existing SBOM-skip option is enabled. Declared supplier documents are retrieved, validated, and packaged even when generation is skipped. Zarf reports skipped generation, and images without a document have no SBOM record. Existing component generation and skip behavior remain unchanged.
 
 Declarations for aliases resolving to the same image manifest must agree on document format and payload digest. Conflicts fail package creation. A supplied document takes precedence over fallback generation for that manifest.
 
@@ -223,9 +235,9 @@ Validate that at least one of `source.oci.referrer.artifactType` or `source.oci.
 | `digest` only | Retrieve the exact artifact manifest by digest from the image repository. |
 | Both | Retrieve the pinned artifact manifest and require its artifact type to match the declared `artifactType`. |
 
-`oci.referrer.digest` identifies the artifact manifest, distinct from the image manifest and SBOM payload digests. `artifactType` selects the artifact; the layer descriptor's `mediaType` selects its document payload; `sbom.format` selects the decoder.
+`oci.referrer.digest` identifies the artifact manifest, distinct from the image manifest and SBOM payload digests. `artifactType` selects the artifact. The layer descriptor's `mediaType` selects its document payload, and `sbom.format` selects the decoder.
 
-A pinned source can use an artifact digest alone (illustrative value):
+The following example pins the source by artifact digest alone. The digest is illustrative.
 
 ```yaml
 sbom:
@@ -236,7 +248,7 @@ sbom:
         digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 ```
 
-For every selection method, Zarf verifies that the artifact's `subject` matches the resolved image manifest digest. The separate referring SBOM artifact uses the OCI image manifest schema (`application/vnd.oci.image.manifest.v1+json`); its own `layers` array references directly encoded document payloads. Zarf selects the document by its layer descriptor's media type:
+For every selection method, Zarf verifies that the artifact's `subject` matches the resolved image manifest digest. The separate referring SBOM artifact uses the OCI image manifest schema (`application/vnd.oci.image.manifest.v1+json`). Its own `layers` array references directly encoded document payloads. Zarf selects the document by its layer descriptor's media type using the mapping below.
 
 | Declared `sbom.format` | SBOM payload media type |
 | --- | --- |
@@ -252,13 +264,13 @@ Unpinned discovery requires exactly one artifact matching the requested type, wi
 
 #### Build-data records
 
-`BuildData.Images`, serialized as `build.images`, records one distinct `(component, reference, platform.os, platform.architecture, digest)` association for every packaged image. `reference` is the declared image reference or image name selected from an archive. `platform` contains the resolved OS and architecture; `digest` is the digest of the final packaged image manifest, whether pinned or resolved during creation. These records are present even when SBOM generation is skipped or no `manifests[]` entries were authored.
+`BuildData.Images`, serialized as `build.images`, records one distinct `(component, reference, platform.os, platform.architecture, digest)` association for every packaged platform-specific image. `reference` is the declared image reference or image name selected from an archive. `digest` identifies the final packaged image manifest. A preserved index contributes observations for all its image manifests, including platforms outside the package architecture. These records are present even when SBOM generation is skipped or no `manifests[]` entries were authored.
 
-`BuildData.SBOMs` uses a pointer to a slice to retain field presence with `omitempty`, as required by the [discovery contract](#authoritative-discovery-and-legacy-packages). New creation initializes a nonnil pointer to a nonnil slice; legacy decoding preserves a nil pointer. A pointer to a nil slice serializes as `null` and is invalid.
+`BuildData.SBOMs` uses a pointer to a slice to retain field presence with `omitempty`, as required by the [discovery contract](#authoritative-discovery-and-legacy-packages). New creation initializes a nonnil pointer to a nonnil slice. Legacy decoding preserves a nil pointer. A pointer to a nil slice serializes as `null` and is invalid.
 
-Image SBOM records are unique by image manifest digest; generated component records are identified by component name. `payloadDigest` is the SHA-256 digest of the preserved document bytes.
+Image SBOM records are unique by image manifest digest. Generated component records are identified by component name. `payloadDigest` is the SHA-256 digest of the preserved document bytes.
 
-The following types show the proposed build-data additions; existing fields remain unchanged.
+The following types show the proposed build-data additions. Existing fields remain unchanged.
 
 ```go
 type BuildData struct {
@@ -313,7 +325,7 @@ type SBOMGeneration struct {
 
 Every image observation requires nonempty component, reference, OS, architecture, and resolved manifest digest. An image SBOM subject requires `digest` and must match at least one packaged image observation by manifest digest. A component SBOM subject requires `component` and must name an existing package component. Unknown kinds, both identity fields, or a missing required identity are invalid.
 
-Each SBOM record has at least one provenance entry with exactly one source: `local` or `oci.referrer` for supplier input, or `generated` for generation evidence. Local evidence retains the original supplier path. OCI evidence records the selected artifact's repository, immutable manifest digest, and artifact type when present. Generated evidence identifies Syft and its version. Distinct supplier locations for identical documents are retained in `sources`.
+Each SBOM record has at least one provenance entry. An entry contains exactly one of `local` or `oci.referrer` for supplier input, or `generated` for generation evidence. Local evidence retains the original supplier path. OCI evidence records the selected artifact's repository, immutable manifest digest, and artifact type when present. Generated evidence identifies Syft and its version. Distinct supplier locations for identical documents are retained in `sources`.
 
 `declared` means the document has been accepted with an author- or generator-declared subject association. `validated` requires direct document subject evidence or a verified external binding. A matching OCI artifact `subject` establishes the wrapper-to-image relationship, not the payload-to-image relationship. Association state is determined by binding evidence for supplier and generated documents alike.
 
@@ -321,7 +333,7 @@ Component records in this enhancement use `origin: generated` and generation pro
 
 #### Document location
 
-The canonical image SBOM path is:
+Image SBOMs use the following canonical path.
 
 ```text
 sboms/images/<base64url-without-padding(full-image-manifest-digest)>.json
@@ -416,25 +428,25 @@ Package inspection and other SBOM consumers select their discovery behavior by f
 | Populated array | Discover all packaged SBOM documents exclusively through its records. |
 | `null` or another non-array value | Reject the package metadata. |
 
-In a present inventory, a missing subject record means no document was packaged for that subject. Invalid or duplicate subjects, invalid locations, and missing referenced payloads are package errors; they must not trigger legacy discovery.
+In a present inventory, a missing subject record means no document was packaged for that subject. Invalid or duplicate subjects, invalid locations, and missing referenced payloads are package errors. They must not trigger legacy discovery.
 
 Validate explicit `null` before typed decoding can collapse it and absence into the same nil pointer. Creation, serialization, and conversion preserve absent-versus-empty inventories.
 
 
 ### Registry publication
 
-Deployment matches packaged images in `BuildData.Images` to image-subject SBOM records by manifest digest, then publishes the documents at their recorded paths. Each separate referring artifact uses the recorded document format and identifies the published image manifest as its `subject`. Component documents remain package inventory.
+Deployment preserves the packaged image graph, including retained indexes and their members. It matches platform-specific images in `BuildData.Images` to image-subject SBOM records by manifest digest, then publishes the documents at their recorded paths. Each separate referring artifact uses the recorded document format and identifies the published image manifest as its `subject`. Component documents remain package inventory.
 
 Publication uses the OCI Referrers API when available and the standard referrers-tag fallback otherwise. It must be idempotent, preserve unrelated referrers, and fail deployment when publication cannot be confirmed.
 
 ### Test Plan
 
-- **Image selection:** Exercise pinned and resolved OS/architecture selections, ambiguous or mismatched manifests, component imports, archives, aliases, and image tracking with generation skipped.
-- **Document ingestion:** Verify all supported formats, exact-byte preservation, supplier precedence, skip behavior, malformed inputs, and conflicting declarations.
-- **Inventory and inspection:** Cover image/component subjects, canonical paths, payload identity, shared image records, retained provenance, invalid associations, and missing documents.
-- **OCI retrieval:** Exercise both discovery mechanisms and every selector combination, artifact/payload ambiguity, subject and media-type mismatches, unsupported wrappers, and descriptor integrity failures.
-- **Publication:** Retrieve the published document and verify byte and subject identity; repeat publication, preserve unrelated referrers, and exercise failures through both registry mechanisms.
-- **Compatibility:** Round-trip absent, empty, and populated inventories; reject invalid non-array metadata; inspect legacy packages; reject older deployment clients as required; and exercise lossless and rejected lossy conversions.
+- Exercise tag-based platform resolution, exact image-manifest pins, full index-digest preservation despite package architecture, partial mappings, invalid mapping membership, ambiguous OS/architecture pairs, component imports, archives, and aliases.
+- Verify all supported document formats, exact-byte preservation, supplier precedence across aliases, and mixed supplier and generated documents for partially mapped indexes. Cover generation-skipped builds retaining supplier documents, malformed inputs, and conflicting declarations.
+- Verify image tracking across retained architectures and generation-skipped builds. Cover image/component SBOM subjects, canonical paths, payload identity, shared image records, provenance, invalid associations, and missing documents.
+- Exercise both OCI discovery mechanisms and every selector combination, artifact/payload ambiguity, subject and media-type mismatches, unsupported wrappers, and descriptor integrity failures.
+- Verify preserved index identity and membership plus each retained image's SBOM byte and subject identity. Repeat publication, preserve unrelated referrers, and exercise failures through both registry mechanisms.
+- Round-trip absent, empty, and populated inventories. Reject invalid non-array metadata, inspect legacy packages, reject older deployment clients as required, and exercise lossless and rejected lossy conversions.
 
 ### Upgrade / Downgrade Strategy
 
@@ -448,7 +460,7 @@ This feature extends the v1beta1 package schema. Conversion must preserve image 
 
 - 2026-11-16: ZEP-0050 initial proposal drafted.
 - 2026-11-16: Restructured the proposal around shared platform-aware image resolution and image-manifest SBOM associations.
-- 2026-11-16: Narrowed the proposal to image SBOM ingestion and publication; file SBOM behavior remains unchanged and out of scope.
+- 2026-11-16: Narrowed the proposal to image SBOM ingestion and publication. File SBOM behavior remains unchanged and out of scope.
 
 ## Drawbacks
 
@@ -462,7 +474,7 @@ Syft remains the fallback, but exclusive generation discards an application prod
 
 ### Merge multiple SBOMs
 
-Merging independently produced inventories requires reconciling component identities and relationships. Incorrect reconciliation can create false inventory or scanner findings; upstream reconciliation keeps that policy with the inventory producer.
+Merging independently produced inventories requires reconciling component identities and relationships. Incorrect reconciliation can create false inventory or scanner findings. Upstream reconciliation keeps that policy with the inventory producer.
 
 ### Publish SBOMs as unrelated files or tags
 
