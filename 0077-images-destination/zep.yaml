@@ -1,0 +1,21 @@
+schema-version: 1.0.0
+
+title: Image Destinations
+zep-number: "0077"
+authors:
+  - "@bdegeeter"
+status: provisional
+creation-date: 2026-12-09
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/0051-v1beta1-schema"
+
+stage: alpha
+latest-milestone: TBD
+milestone:
+  alpha: TBD
+  stable: TBD
