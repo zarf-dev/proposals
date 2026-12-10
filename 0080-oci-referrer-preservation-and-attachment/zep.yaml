@@ -1,0 +1,24 @@
+schema-version: 1.0.0
+
+title: OCI Referrer Preservation and Artifact Attachment
+zep-number: 80
+authors:
+  - "@brandtkeller"
+status: provisional
+creation-date: 2026-12-10
+reviewers:
+  - "@zarf-maintainers"
+  - "@zarf-reviewers"
+approvers:
+  - "@zarf-maintainers"
+
+see-also: []
+replaces: []
+
+stage: alpha
+latest-milestone: ""
+
+milestone:
+  alpha: ""
+  beta: ""
+  stable: ""
