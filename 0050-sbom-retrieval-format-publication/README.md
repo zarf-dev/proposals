@@ -44,14 +44,11 @@ Package consumers need supported inspection of the exact images and SBOM documen
 
 ### Scope
 
-- Associate each supplier document with a platform-specific image manifest selected through an unambiguous mapping or immutable pin.
-- Accept directly encoded JSON documents from local files and OCI artifact layers.
-- Preserve generated and supplier inventories as independent documents, with reconciliation and enrichment performed by their producers before packaging.
-- Retain the existing component/file generation workflow and its eligibility rules.
+The proposal covers directly encoded JSON documents from local files and OCI artifacts, associated with platform-specific image manifests. Producers can reconcile and enrich supplier inventories before packaging. Component/file generation will retain its existing workflow and eligibility rules.
 
 ## Proposal
 
-Authors declare supplier SBOMs under `images[].manifests[]`, alongside the target platform and optional image digest pin. Zarf packages the accepted documents and publishes image SBOMs with their corresponding images.
+Authors will declare supplier SBOMs under `images[].manifests[]`, alongside the target platform and optional image digest pin. Zarf will package these documents alongside generated SBOMs and support publishing both with their corresponding images.
 
 SBOM inspection combines generated resources under `sboms/` with explicitly registered supplier artifacts in `images/`.
 
@@ -90,13 +87,11 @@ Existing image-reference semantics establish the packaged image graph.
 | Image manifest digest | Package that exact manifest. |
 | Image index digest | Preserve the referenced index and all its members, including platforms outside the package architecture. |
 
-`manifests[]` provides platform-specific digest constraints and SBOM associations for these images. Each entry requires a `platform` string in the established `os/architecture[/variant]` form, such as `linux/amd64`, `linux/arm64`, or `linux/arm64/v8`. OS and architecture must both be explicit and nonempty.
+Each `manifests[]` entry will use a `platform` string in `os/architecture[/variant]` form, with explicit OS and architecture. Zarf will normalize aliases such as `linux/x86_64` using established rules before matching.
 
-Parse and normalize strings with established container-platform rules, such as those provided by [containerd/platforms](https://github.com/containerd/platforms), into structured OCI platform values internally. Normalize equivalent OS/architecture aliases, such as `linux/x86_64` and `linux/amd64`, before validation and matching.
+The optional `digest` will identify an image manifest matching the declared platform. An unpinned declaration will need to resolve to exactly one retained manifest.
 
-The optional `digest` identifies an image manifest, distinct from an index digest. A supplied pin must match the normalized OS/architecture constraint. An unpinned declaration must resolve to exactly one retained image manifest after those constraints are applied.
-
-For tag-based registry references, an applicable explicit pin selects the immutable image manifest from the same repository, and the tag must identify that manifest directly or through a nested index. A mismatch fails creation. For digest-based references, a declaration must match the referenced image manifest or a manifest reachable through the referenced index. A conflicting platform or digest fails package creation.
+For tag-based references, a pin will select a manifest in the same repository that is reachable through the tag, including nested indexes. For digest-based references, declarations will match the referenced manifest or a member of the referenced index. Conflicting platforms, digests, or tag membership will fail creation.
 
 The resolved image manifest digest is the association key for SBOM retrieval and publication. Reusing a supplier document for another platform requires a separate declaration.
 
@@ -149,19 +144,19 @@ As a downstream scanner or operator, I want the preserved SBOM to remain attache
 
 **Risk:** A supplier artifact's subject or declared platform may disagree with the packaged image identity.
 
-**Mitigation:** Resolve the platform declaration to the final packaged image manifest and validate its platform. For OCI sources, require the supplier artifact's subject to identify that exact manifest. For local documents, construct an artifact whose subject identifies that manifest.
+**Mitigation:** Zarf will validate the declared platform against the final packaged image manifest. An OCI supplier artifact's subject will need to identify that manifest. Local documents will receive a wrapper with the same subject.
 
 #### Mutable image references
 
 **Risk:** Mutable tags may resolve to different image content across package creations.
 
-**Mitigation:** Authors can reference an immutable manifest or image index. Tag-based manifest pins must remain members of the tag. Inspection reports the identities retained in each package.
+**Mitigation:** Authors can reference an immutable manifest or image index. Inspection will report the identities retained in each package.
 
 #### SBOM correctness and completeness
 
 **Risk:** A supplier SBOM may be validly encoded and correctly associated with an image while still being incomplete, inaccurate, or intentionally misleading. Consumers must evaluate inventory accuracy and completeness as separate properties.
 
-**Mitigation:** Preserve supplier bytes and source evidence while retaining normal scanner generation as a separate document. Zarf validates encoding, descriptor integrity, and wrapper-to-image binding. Generated documents provide build evidence, while downstream consumers apply their own execution-assurance, trust, and completeness policies.
+**Mitigation:** Zarf will validate encoding, descriptor integrity, and wrapper-to-image binding. Preserving supplier bytes and provenance alongside generated documents lets consumers apply their own trust and completeness policies.
 
 #### Registry publication failure
 
@@ -175,32 +170,21 @@ As a downstream scanner or operator, I want the preserved SBOM to remain attache
 
 #### Phase 1: Accept local SBOM sources
 
-Accept local supplier image SBOMs through `sbom.local` and construct their subject-bound artifacts in `images/`, while retaining normal generated image/component documents under `sboms/`. Update inspection and package copy/filter behavior together to preserve and expose every accepted document. This phase reports explicit capability errors for OCI and format-only supplier declarations.
+Local supplier SBOMs will be accepted through `sbom.local` and stored as artifacts in `images/`, alongside generated documents under `sboms/`. Inspection and package copy/filter operations will support this layout together.
 
 #### Phase 2: Retrieve SBOMs from OCI sources
 
-Add registry retrieval through `sbom.oci` and format-only supplier declarations, including default artifact-type discovery, explicit type overrides, pinned retrieval, and the referrers-tag discovery fallback. Preserve accepted upstream artifact identities and all referenced blobs byte for byte.
+Registry retrieval will support format-only declarations and `sbom.oci`, including default discovery, explicit artifact types, digest pins, and the referrers-tag fallback.
 
 #### Phase 3: Publish SBOMs with images
 
-Introduce the default-disabled `sbom-publish` feature around deployment-time publication of generated and supplier image SBOMs. When enabled, construct wrappers for generated documents and copy the exact stored supplier artifacts. Support both native referrer registration and safe referrers-tag publication, including explicit supplier enumeration and confirmation of publication.
+The `sbom-publish` feature will enable deployment-time publication of generated and supplier image SBOMs through native referrers and the standard tag fallback.
 
 ### Feature gate and rollout
 
-A valid supplier declaration opts package creation into supplier ingestion. Creation validates the declaration and executes the source behavior supported by that release.
+Supplier declarations will opt package creation into ingestion. The `sbom-publish` feature will control deployment-time publication of both generated and supplier image documents. It will start at alpha, disabled by default, and follow the feature lifecycle in ZEP-0035. CLI and SDK callers will use the same setting, enabled with `--features=sbom-publish=true` in the CLI.
 
-The `sbom-publish` feature controls all deployment-time image SBOM publication, covering generated and supplier documents. It starts at alpha and is disabled by default. Operators enable it with `--features=sbom-publish=true`. CLI and SDK callers use the same feature setting.
-
-| `sbom-publish` | Deployment behavior |
-| --- | --- |
-| Absent or disabled | Follow the existing image deployment path and retain packaged SBOMs for inspection. |
-| Enabled | Publish available generated and supplier image SBOMs for the deployed images and confirm the result. |
-
-Deployment evaluates the flag before entering the SBOM publication path, including registry referrer capability checks and artifact uploads. Valid packages containing generated, supplier, or mixed SBOM documents complete the existing image deployment path in that state.
-
-Supplier declarations select packaged content, and the deployment feature setting selects publication behavior. Package version requirements describe the storage and discovery capabilities needed to read and preserve that content. Creation and deployment apply these decisions at their respective stages.
-
-Graduation of the publication feature requires registry interoperability through native referrers and safe fallback updates, repeatable publication, exact artifact preservation, and exercised failure recovery. Default changes follow the feature lifecycle in ZEP-0035.
+With the feature enabled, deployment will publish the available image SBOMs and confirm the result. With the feature absent or disabled, packages containing generated, supplier, or mixed documents will follow the existing image deployment path and remain available for inspection. Referrer capability checks, artifact uploads, and fallback-tag updates will run within the enabled publication path.
 
 ### SBOM selection
 
@@ -211,13 +195,11 @@ An optional `sbom` declaration requires a supported `format` and may contain at 
 - `local.path` selects a local SBOM document. The path must be nonempty.
 - `oci` selects an SBOM artifact in the image repository, using optional `artifactType` and `digest` selectors.
 
-Source selection uses the direct `local` or `oci` object when supplied and defaults to OCI referrer discovery when both fields are absent. An empty `oci: {}` selects that default explicitly. Validate the format, source-object types, and explicit paths/selectors before resolving defaults.
+A format-only declaration or `oci: {}` will select OCI discovery. Omitting `sbom` will retain generation alone. Zarf will validate formats, source blocks, and explicit paths/selectors before applying defaults. Invalid or conflicting sources and missing or ambiguous supplier documents will fail creation.
 
-A manifest using generation alone omits `sbom`. A format-only `sbom` declaration requests supplier retrieval in that format. Missing, ambiguous, unsupported, or invalid supplier input fails creation.
+Syft generation will continue for retained images unless the existing SBOM-skip option is enabled. Declared supplier documents will be retrieved and validated in either case. Generation and supplier-input failures will stop creation. Component generation will follow its existing eligibility and skip rules.
 
-For every retained platform-specific image, Zarf generates a document through the current Syft integration unless the existing SBOM-skip option is enabled. Retrieve, validate, and package every declared supplier document alongside the generated output, including in generation-skipped builds. Generation or supplier-input failures stop creation. Component generation follows its existing eligibility and skip rules.
-
-Declarations for aliases resolving to the same image manifest must agree on supplier document format and payload digest. Conflicts fail package creation. Identical supplier documents form one logical document with all distinct source locations retained. Preserve each distinct accepted OCI wrapper by artifact digest. Generated and supplier documents retain independent identities even when their payload bytes match.
+Aliases resolving to the same manifest will need to agree on supplier format and payload digest. Generated and supplier documents will retain independent identities, including when their payload bytes match.
 
 #### Document acceptance
 
@@ -227,7 +209,7 @@ Zarf requires successful format-specific decoding before accepting a supplier do
 
 An OCI referrer source requires an artifact in the image repository whose `subject` identifies the resolved platform-specific image manifest. Unpinned discovery uses the OCI Referrers API when available and the standard referrers-tag mechanism otherwise.
 
-Resolve source defaults before OCI selection. Unpinned discovery uses an explicit `sbom.oci.artifactType` or the format's default artifact type from the mapping below. Digest-pinned retrieval derives its artifact-type constraint from an explicit `sbom.oci.artifactType`. Track discovery defaults and authored constraints separately so conversion preserves the selected retrieval behavior.
+Discovery defaults will apply to unpinned requests. Digest pins will accept custom artifact types, constrained by `artifactType` when explicitly supplied.
 
 | OCI selectors | Required behavior |
 | --- | --- |
@@ -236,9 +218,9 @@ Resolve source defaults before OCI selection. Unpinned discovery uses an explici
 | `digest` only | Retrieve the exact artifact manifest by digest and validate its subject and selected document payload. |
 | Both | Retrieve the pinned artifact manifest and require its artifact type to match the explicit `artifactType`. |
 
-`sbom.oci.digest` identifies the artifact manifest, distinct from the image manifest and SBOM payload digests. `artifactType` selects or constrains the artifact. The layer descriptor's `mediaType` selects its document payload, and `sbom.format` selects the decoder. Native Referrers API discovery and the standard referrers-tag fallback implement the same OCI source contract.
+`sbom.oci.digest` identifies the artifact manifest. Its layer media types select the document payload, and `sbom.format` selects the decoder. Both discovery mechanisms will follow the same selection and uniqueness rules.
 
-The following example pins the source by artifact digest alone. A custom upstream artifact type is permitted as long as the image subject and selected document payload satisfy validation. The digest is illustrative.
+The following example pins the source by artifact digest alone. The digest is illustrative.
 
 ```yaml
 sbom:
@@ -255,39 +237,25 @@ For every selection method, Zarf verifies that the artifact's `subject` matches 
 | `spdx-json` | [`application/spdx+json`](https://www.iana.org/assignments/media-types/application/spdx+json) |
 | `cyclonedx-json` | [`application/vnd.cyclonedx+json`](https://www.iana.org/assignments/media-types/application/vnd.cyclonedx+json) |
 
-The artifact must contain exactly one layer matching the media type for the declared format. Zarf verifies the selected payload's descriptor digest and size, then applies the [document acceptance](#document-acceptance) requirements. An unsupported artifact layout or zero or multiple matching layers fails package creation. Artifact-type matching follows OCI discovery semantics, using the config media type when the artifact's explicit `artifactType` is absent.
+Each artifact will need exactly one layer matching the declared format's media type. Zarf will verify descriptor digests and sizes and apply [document acceptance](#document-acceptance). Unsupported layouts and ambiguous payloads will fail creation. Artifact-type matching will use the config media type when the explicit `artifactType` is absent.
 
-Unpinned discovery requires exactly one artifact matching the requested type, with the same uniqueness rule through either discovery mechanism. A missing or ambiguous match fails creation.
-
-For an accepted OCI source, retain the exact artifact manifest bytes, config, and all referenced payload blobs. Verify descriptor digests and sizes as content is copied. Store package-local context on the external layout descriptor.
+Accepted OCI sources will retain their exact manifest bytes, config, and all referenced blobs. Package-local context will be stored on the external layout descriptor.
 
 ### Storage, discovery, and provenance
 
 #### Resolved image discovery
 
-`zarf package inspect images` and the corresponding SDK operation provide a resolved-image view derived from the packaged definition and image OCI graph. Each distinct component/reference association exposes its retained platform-specific manifest digests and platforms, including archive-selected images, aliases, and all retained members of a pinned index. Inspection reads those identities from packaged metadata.
+`zarf package inspect images` and its SDK equivalent will derive component/reference associations, manifest digests, and platforms from the packaged definition and OCI graph. This includes archives, aliases, nested indexes, and all retained members of pinned indexes. Inspection will distinguish runnable images from auxiliary artifacts.
 
-The definition provides component/reference associations. Layout descriptors and, where necessary, image configs provide final manifest identities and platforms. Traversal follows nested indexes and classifies runnable container images and auxiliary artifacts. The image view reports runnable image associations, and the SBOM view includes the registered supplier artifacts.
+SBOM inspection will combine generated documents under `sboms/` with registered supplier artifacts in `images/` and stream selected payloads through package-backed readers. Generated image documents will use `sboms/images/<digest-key>.json`, where `digest-key` is the unpadded base64url encoding of the full manifest digest. Component documents will retain their existing paths.
 
 #### Supplier artifacts in the image layout
 
-Store supplier image documents as OCI image-manifest artifacts in the existing `images/` OCI layout. Each artifact's `subject` identifies a final packaged platform-specific image manifest. Validate that subject against the packaged image graph.
+Supplier documents will be stored as OCI image-manifest artifacts in `images/`, with subjects identifying their final packaged image manifests.
 
-For local input, construct a deterministic artifact with the document as one directly encoded layer. Use the format's payload media type from the [selection table](#oci-referrer-selection) as both `artifactType` and layer media type, and use the OCI empty JSON config descriptor:
+For local input, Zarf will construct a deterministic wrapper from the subject, format, and payload. The format's [media type](#oci-referrer-selection) will serve as both `artifactType` and layer media type. The config will use the OCI empty JSON descriptor (`application/vnd.oci.empty.v1+json`) and store its `{}` blob.
 
-```json
-{
-  "mediaType": "application/vnd.oci.empty.v1+json",
-  "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-  "size": 2
-}
-```
-
-Store the referenced `{}` config blob as well. Construct the wrapper deterministically from the subject, format, and payload so repeated packaging produces the same artifact. Generated-image publication uses the same construction rules. Accepted upstream artifacts retain their original manifests, referenced blobs, digests, and artifact types, including custom types.
-
-Register every accepted supplier artifact as an auxiliary descriptor in the layout's root `images/index.json`. Updating this package-level index preserves the exact upstream image-index and image-manifest blobs it references. The [OCI layout specification](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md#indexjson-file) permits auxiliary descriptors at this entry point.
-
-Discover supplier artifacts by enumerating registered root descriptors and matching their subjects, or through an equivalent predecessor lookup. Register each accepted artifact at the layout root so inspection and package operations can find and preserve it.
+Each supplier artifact will be registered at the root of `images/index.json`, as supported by the [OCI layout specification](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md#indexjson-file). Inspection and package operations will discover it through that descriptor and its subject. Updating the layout index will preserve the referenced upstream image and index blobs.
 
 #### Package-local supplier context
 
@@ -299,27 +267,15 @@ The supplier descriptor in the layout root carries the following package-local a
 | `dev.zarf.sbom.format` | The declared supported format, selecting the document layer within the unchanged artifact |
 | `dev.zarf.sbom.sources` | A JSON-encoded nonempty array of acquisition locations |
 
-Each acquisition location contains exactly one of `local` or `oci`. A local entry records the original supplier `path`. An OCI entry records the actual resolved `repository`, including any registry override. The root descriptor supplies the immutable artifact digest, and the selected format identifies exactly one accepted payload layer. Together these values preserve the resolved acquisition result for mutable supplier selectors.
+Each source entry will contain either `local.path`, recording the original path, or `oci.repository`, recording the resolved repository including registry overrides. The root descriptor's digest and format will identify the accepted artifact and payload. Aliases selecting the same artifact will share a combined source list.
 
-The following supplier descriptor excerpt uses illustrative digest and size values.
+Identical supplier payloads in distinct wrappers will appear as one logical supplier document with every artifact representation and its acquisition evidence retained.
 
-```yaml
-mediaType: application/vnd.oci.image.manifest.v1+json
-digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-size: 1234
-annotations:
-  dev.zarf.resource.kind: sbom
-  dev.zarf.sbom.format: cyclonedx-json
-  dev.zarf.sbom.sources: '[{"oci":{"repository":"registry.example/app"}}]'
-```
-
-Merge acquisition locations when aliases select the same artifact. When identical supplier payloads arrive in distinct immutable wrappers, retain each wrapper and its acquisition evidence and expose them as representations of the same logical supplier document.
-
-External descriptor annotations are part of the package layout index, while the referenced supplier artifact retains its original digest. Preserve this context through package archiving, copying, partial metadata reads, and supported conversions. Package inspection provides acquisition evidence, and the destination registry exposes the metadata contained in the published artifact.
+These annotations will remain external to the supplier artifact, preserving its original digest. Archiving, copying, partial metadata reads, and supported conversions will preserve the descriptor context. Package inspection will expose acquisition evidence, while registries will expose the published artifact's metadata.
 
 #### Generation decisions and coverage
 
-Build data records the explicit global generation decision. Resource inspection derives document presence and coverage. The decision records builder intent when different invocations can produce the same resources, such as a package with zero eligible subjects. This distinguishes intentional omission from missing expected output. Add the following field to the existing build data:
+Build data will record the global generation decision, including for packages with zero eligible subjects. Document presence and coverage will be derived through inspection. The existing build data will gain:
 
 ```go
 type BuildData struct {
@@ -331,75 +287,57 @@ type SBOMGeneration struct {
 }
 ```
 
-New creation records `skipped` explicitly. A value of `true` records the creator's decision to disable generation while retaining declared supplier inputs. A value of `false` requires normal generation for eligible subjects. Absent legacy metadata carries an unknown generation policy. Treat this field as a builder claim and assess execution assurance through the package's provenance.
+New packages will record `skipped` explicitly. `true` will record the creator's decision to skip generation, while declared supplier inputs remain required. `false` will require generation for eligible subjects. Legacy packages with this field absent will have an unknown generation policy. This records builder intent, with execution assurance assessed through provenance.
 
-```yaml
-build:
-  sbomGeneration:
-    skipped: false
-```
-
-Image coverage compares eligible subjects from the resolved-image view with actual generated and supplier documents. Component coverage follows existing file-generation eligibility. Report generated and supplier presence separately for every eligible subject, together with the generation-skip decision. An existence predicate reports the presence of at least one document, and the coverage view reports presence per subject.
-
-With generation enabled, a missing expected generated document is a package error. With generation skipped, declared supplier documents remain mandatory, and the coverage view reports subjects with absent generated or supplier documents. Coverage measures resource presence. Consumers evaluate execution assurance, inventory accuracy, and completeness using the available documents and provenance.
+Coverage will report generated and supplier presence separately for each eligible image and component, alongside the generation decision. An existence check will report whether any document is present. Missing expected generated documents will be package errors when generation is enabled.
 
 ### Registry publication
 
-Deployment preserves the packaged image graph, including retained indexes and their members. When `sbom-publish` is enabled, find generated and supplier documents for each selected deployed image by final image-manifest digest. Publish them into every applicable destination repository and confirm the result.
+With `sbom-publish` enabled, deployment will publish generated and supplier documents for each selected image manifest into every applicable destination repository. Generated documents will receive deterministic wrappers using the local-input construction rules. Supplier artifacts and their referenced blobs will be copied byte for byte from the package.
 
-For generated image documents, construct deterministic subject-bound artifacts using the canonical format/media-type mapping and empty config. For supplier documents, copy each distinct stored artifact and all referenced content byte for byte. Deployment reads payloads from the package, and identical resulting artifacts are published once by digest.
+Publication will preserve the packaged image graph and use native referrers or the standard tag fallback. Repeated publication will be idempotent, and fallback updates will preserve unrelated and concurrently added entries. Deployment will confirm publication and fail if confirmation fails.
 
 ### Test Plan
 
-- Exercise tag-based platform resolution and tag/pin membership checks, exact image-manifest references, full index-digest preservation despite package architecture, nested indexes, partial mappings, invalid membership, ambiguous OS/architecture pairs, component imports, archives, and aliases.
-- Verify the derived image view against packaged descriptors and configs, including generation-skipped builds and shared component/reference associations. Classify runnable images and auxiliary artifacts correctly in each inspection view.
-- Verify all supported supplier formats and exact payload bytes. Generation-enabled builds retain generated and supplier documents together. Generation-skipped builds retain declared supplier documents. Supplier retrieval failures and generation failures must stop creation.
-- Exercise omitted `sbom`, format-only declarations, explicit local sources, and empty/explicit OCI blocks. Verify each format's discovery default, explicit type overrides, and digest-only pins with custom artifact types. Reject conflicting source blocks, missing/unsupported formats, null blocks, empty explicit paths/selectors, and malformed input before defaulting. Supplier discovery failures and unsupported phase-one OCI requests must produce explicit errors.
-- Cover conflicting alias declarations, identical supplier payloads in distinct OCI wrappers, deduplicated acquisition locations, and generated/supplier documents with identical bytes. Preserve all distinct accepted upstream artifact identities.
-- Verify generated image digest-based paths and existing component paths, subject matching, empty-config blob identity, deterministic local/generated wrappers, and supported format/media-type mappings.
-- Register supplier descriptors at the layout root and verify exact upstream image/index and supplier manifest identities. Cover existing annotations, custom artifact types, config blobs, and additional referenced layers. Verify that supplier artifact digests remain stable when package-local source annotations change.
-- Exercise both OCI discovery mechanisms and every selector combination, pagination, artifact/payload ambiguity, subject and media-type mismatches, unsupported wrappers, and descriptor integrity failures.
-- Inspect the union of generated and supplier resources with subject, origin, and explicit document selections. Reject malformed supplier metadata, invalid paths, conflicting mappings, missing blobs, and incomplete enumeration with actionable errors.
-- Verify explicit generation decisions, empty document sets for ineligible subjects, separate generated/supplier coverage, and unknown legacy generation policy. Distinguish enabled and skipped builds for packages with zero eligible subjects.
-- Enable `sbom-publish` and deploy to multiple repositories, preserving index identities and publishing both document categories with exact subjects and payloads. Repeated deployment must preserve artifact identities and unrelated referrers. Exercise deployment with the original supplier sources unavailable.
-- Enable publication and exercise native and fallback failures and concurrent fallback updates. Multiple published artifacts of the same type must produce an ambiguity error for unpinned retrieval.
-- Verify that inspection, copying, filtering, and repackaging preserve the resource contract for both feature states. Exercise registry publication failures with the flag enabled and ordinary image deployment against the same registry with the flag absent or disabled.
+- Exercise platform normalization, variants, tag/pin membership, exact manifest references, pinned indexes across package architectures, nested indexes, partial mappings, imports, archives, and aliases. Invalid or ambiguous selections will fail creation.
+- Verify supported formats and source declarations, including format-only discovery, empty OCI blocks, explicit types, and digest pins with custom types. Invalid inputs, unsupported phase-one OCI requests, and retrieval failures will produce explicit errors.
+- Verify generated and supplier documents together and with generation skipped, including creation failures, conflicting aliases, identical payloads in distinct wrappers, and deduplicated acquisition evidence.
+- Verify generated paths, deterministic wrappers, descriptor integrity, and exact upstream artifact preservation, including custom types and additional blobs. Changing external source annotations will preserve supplier artifact digests.
+- Exercise both OCI discovery mechanisms, selector combinations, pagination, missing or ambiguous matches, subject/media-type mismatches, and malformed layouts.
+- Verify image and SBOM inspection, document selection, separate coverage, explicit generation decisions, zero eligible subjects, unknown legacy policy, and actionable errors for missing or malformed resources.
+- Deploy to multiple repositories with publication enabled, including repeated deployment, concurrent fallback updates, registry failures, and package-contained supplier sources. With the flag absent or disabled, ordinary image deployment will succeed and SBOM registry operations will remain gated.
+- Verify resource preservation through inspection, copying, filtering, repackaging, and supported schema conversions in both feature states.
 
 ### Upgrade / Downgrade Strategy
 
-New packages carry a `BuildData.VersionRequirements` entry for the first Zarf release that understands and preserves the storage and discovery behavior they use. Deployment validates those resource compatibility requirements and applies `sbom-publish` as the operator's publication choice. Releases supporting the resource format can perform ordinary image deployment with the feature disabled, including for supplier-bearing packages.
+New packages will carry a `BuildData.VersionRequirements` entry for the first release supporting their storage and discovery capabilities. Compatible releases will use `sbom-publish` as the operator's publication choice and support ordinary deployment with it disabled.
 
-Discovery supports [legacy packages](#unified-inspection-and-legacy-packages) through their package API and resource-layout conventions. Existing generated-resource layouts remain readable, and conversion retains their available provenance and unknown generation policy. Third-party consumers adopt the discovery/coverage contract and evaluate package version requirements.
+Legacy archive-backed and granular SBOM layouts will remain readable, retaining available provenance and an unknown generation policy where the decision was unrecorded.
 
 ### Version Skew Strategy
 
-This feature extends the v1beta1 authoring/build schema and the package resource contract. Native serialization and supported package transformations preserve generation decisions, supplier descriptor annotations, image subjects, artifact/payload identities, and version requirements. Packaged resources provide the authoritative content identities.
+Native serialization and supported transformations will preserve generation decisions, supplier descriptor context, subjects, artifact/payload identities, and version requirements. Platform strings will retain their OS, architecture, and optional variant constraints.
 
-The authored `manifests[].platform` field uses a string, and implementations may use structured OCI platform types internally. Serialization and conversion preserve the declared OS, architecture, and variant constraint, including the distinction between an omitted and explicit variant.
+Conversion will preserve direct supplier source selection and explicit artifact-type constraints, with defaults scoped to discovery. Image-level registry/daemon `source` and package-local acquisition `sources` will retain their existing meanings.
 
-Supplier-source authoring uses the direct `sbom.local` and `sbom.oci` fields. Conversion preserves explicit source selection and authored artifact-type constraints. Discovery defaults remain scoped to discovery requests. Image-level registry/daemon `source` and package-local acquisition `sources` retain their respective meanings.
-
-Automatic older-schema companion definitions follow [ZEP-0048](../0048-schema-update-process/README.md#new-package-compatibility). They present the fields supported by the older API while the authoritative native definition and package resources retain the complete semantics. Every companion retains the resource compatibility version requirement. Explicit standalone conversion and repackaging require a target that preserves resource discovery, artifact and payload identities, provenance, and the generation decision. Reject targets with insufficient representational capabilities.
+Older-schema companion definitions will follow [ZEP-0048](../0048-schema-update-process/README.md#new-package-compatibility), retaining the resource version requirement while the native definition and resources preserve the full semantics. Standalone conversion and repackaging will require a target capable of preserving this resource contract.
 
 ## Implementation History
 
 - 2026-11-16: ZEP-0050 initial proposal drafted.
 - 2026-11-16: Restructured the proposal around shared platform-aware image resolution and image-manifest SBOM associations.
 - 2026-11-16: Established image SBOM ingestion and publication scope while retaining the existing component/file generation workflow.
-- 2026-12-09: Revised after [implementation discussion](https://github.com/zarf-dev/zarf/pull/5758#discussion_r4851561370): retain generated and supplier documents together, derive inventories from the layout, and preserve supplier artifact identities in the image OCI layout with context on external root descriptors.
-- 2026-12-09: Migrated authored platforms to standard `os/architecture[/variant]` strings with explicit OS/architecture, normalized matching, and structured OCI values retained internally.
-- 2026-12-09: Flattened supplier sources to `sbom.local` and `sbom.oci`, defaulted format-only declarations to OCI discovery, and kept default artifact types separate from explicit constraints on digest-pinned retrieval.
-- 2026-12-09: Made supplier declarations the create-time opt-in and introduced an alpha `sbom-publish` gate controlling all image SBOM publication. Its absent/disabled state follows the existing image deployment path, and its enabled state publishes generated and supplier image documents.
+- 2026-12-09: Revised after [implementation discussion](https://github.com/zarf-dev/zarf/pull/5758#discussion_r4851561370) to retain both inventories, derive discovery from packaged resources, preserve supplier artifacts in the OCI layout, use platform strings and direct supplier sources, and gate publication with `sbom-publish`.
 
 ## Drawbacks
 
-This adds supplier artifacts to an image layout whose consumers previously focused on image content. Inspection, copy/filter operations, archiving, garbage collection, and deployment must distinguish and preserve those artifacts. The hybrid storage requires two discovery paths behind one supported API, and publication constructs wrappers for generated documents. Retaining generation alongside suppliers carries scanner cost and additional document storage. The existing generation-skip option controls that work. Package inspection provides acquisition evidence, and destination referrer discovery exposes the published artifact metadata.
+Supplier artifacts add discovery and preservation work to image-layout consumers, including copying, filtering, archiving, garbage collection, and deployment. The storage split needs an inspection API and generated wrappers at publication time. Retaining both inventories adds scanner and storage costs, controlled through the existing generation-skip option.
 
 ## Alternatives
 
 ### Continue generating SBOMs exclusively with Syft
 
-Syft remains the default generator, but exclusive generation discards an application producer's inventory and cannot reliably infer every primary application identity.
+Syft provides the default scanner inventory. Supplier documents add release-specific context and application identities from their producers.
 
 ### Merge multiple SBOMs
 
@@ -407,21 +345,19 @@ Merging independently produced inventories requires reconciling component identi
 
 ### Replace generation with supplier documents
 
-A supplier-replacement workflow reduces scanning work and document storage. Retaining generated and supplier documents together preserves the scanner baseline and producer inventory as distinct evidence. The generation-skip option gives authors an explicit choice over scanner work.
+Supplier replacement reduces scanning and storage costs. Retaining both documents preserves complementary inventories, while the generation-skip option lets authors control scanner work.
 
 ### Persist image and SBOM inventories in build data
 
-Materialized `build.images` and `build.sboms` summaries would support definition-only queries and require synchronization with the package graph during every transformation. Layout-backed inspection derives its query results from the packaged resources. Build metadata records generation decisions, and supplier descriptors retain acquisition evidence.
+Materialized `build.images` and `build.sboms` summaries would support definition-only queries but need synchronization during package transformations. Layout-backed inspection derives inventories from content, while build metadata records the generation decision.
 
 ### Publish SBOMs as unrelated files or tags
 
-Sidecar files and tag-based publication make documents addressable through filenames or mutable references. Subject-bound OCI artifacts associate each document with its immutable image manifest. Native referrers and the standard referrers-tag fallback provide discovery across registry implementations.
+Sidecar files and tags provide filename- or tag-based access. Subject-bound artifacts associate documents with immutable image manifests and support discovery through native referrers or the standard tag fallback.
 
 ### Store every image SBOM in the package OCI layout
 
-Storing generated documents as artifacts as well would give both document categories the same physical representation and avoid constructing generated wrappers during publication. It would also migrate existing generated resources and require new storage conventions for component documents if the layout were to become the sole SBOM store.
-
-The proposal keeps generated Syft JSON resources under `sboms/` and uses OCI artifacts for supplier image documents. This preserves the existing generated-resource model while retaining upstream supplier artifact identities. Inspection API's hide the physical split from consumers.
+Storing generated documents as artifacts would unify image SBOM storage and move wrapper construction to creation. The proposed split preserves existing generated-resource paths and supplier artifact identities, with inspection presenting a unified view.
 
 ## Infrastructure Needed
 
