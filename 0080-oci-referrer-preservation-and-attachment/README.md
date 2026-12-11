@@ -2,7 +2,7 @@
 
 ## Summary
 
-Zarf will capture upstream OCI referrers by default and allow package authors to include generated image SBOMs and attach additional artifacts to packaged images, indexes, and other artifacts. The resulting graph will be retained through package operations and optional registry publication while preserving existing artifact identities.
+Zarf will capture upstream referrers by default, normalize legacy Cosign evidence into OCI referrers, and allow package authors to include generated image SBOMs and attach additional artifacts. The resulting graph will be retained through package operations and optional registry publication, preserving original artifact identities alongside normalized representations.
 
 ## Motivation
 
@@ -13,6 +13,7 @@ A shared transport mechanism will let authors retain upstream artifacts and add 
 ### Goals
 
 - Capture discoverable upstream OCI referrers for selected packaged subjects by default.
+- Discover legacy Cosign signatures and attestations and normalize them into consumer-compatible OCI referrers.
 - Accept additional local payloads and existing remote OCI artifacts.
 - Include generated image SBOMs as referrers through an explicit content-selection field.
 - Preserve upstream manifests, payloads, subjects, and digests.
@@ -21,7 +22,7 @@ A shared transport mechanism will let authors retain upstream artifacts and add 
 
 ## Proposal
 
-Authors will configure `referrers` at the image and platform-manifest levels. `omitUpstream` will control automatic capture of existing referrers, `includeGeneratedSBOM` will select generated image SBOMs for attachment, and `add` will declare additional artifacts. All three will contribute to the package's image OCI layout.
+Authors will configure `referrers` at the image and platform-manifest levels. `omitUpstream` will control automatic discovery, capture, and legacy normalization, `includeGeneratedSBOM` will select generated image SBOMs for attachment, and `add` will declare additional artifacts. All three will contribute to the package's image OCI layout.
 
 The following example illustrates the proposed authoring syntax. The digest values are illustrative, and the image reference identifies a multi-platform index.
 
@@ -66,11 +67,11 @@ Image-level additions will target the retained root of the image reference. Mani
 
 | Field | Image-level behavior | Manifest-level behavior |
 | --- | --- | --- |
-| `omitUpstream` | Defaults to `false`, capturing upstream referrers for the retained root and supplying the default for retained platform manifests. | Inherit when omitted, otherwise use the explicit boolean value. |
+| `omitUpstream` | Defaults to `false`, capturing OCI referrers and normalizing legacy Cosign evidence for the retained root and supplying the default for retained platform manifests. | Inherit when omitted, otherwise use the explicit boolean value. |
 | `includeGeneratedSBOM` | Defaults to `false`. Supplies the inclusion default for generated SBOMs of retained platform manifests. | Inherit or override the image-level setting. |
 | `add` | Attach the declared artifacts to the retained root. | Attach the declared artifacts to the selected manifest. |
 
-Upstream referrers are existing artifacts automatically discovered for a selected subject. Setting `omitUpstream: true` will skip their discovery and capture. Explicit additions, including remote OCI inputs, and generated SBOM inclusion will remain independent. Each `add` list will apply only to its declared target.
+Upstream evidence includes OCI referrers and legacy Cosign signature and attestation objects automatically discovered for a selected subject. Setting `omitUpstream: true` will skip their discovery, capture, and normalization. Explicit additions, including remote OCI inputs, and generated SBOM inclusion will remain independent. Each `add` list will apply only to its declared target.
 
 An omitted manifest-level `omitUpstream` will inherit the image setting. Explicit `false` will enable capture even when the image setting is `true`. Validation, serialization, and conversion will preserve the distinction between omission and an explicit boolean value.
 
@@ -87,9 +88,9 @@ Each addition will select exactly one source.
 
 For local input, Zarf will preserve the payload bytes and construct an OCI image manifest with the selected subject, declared artifact type, one payload layer, and the [OCI empty JSON config](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md#guidance-for-an-empty-descriptor). Wrapper construction will be deterministic for the same subject, types, and payload. Remote documents can be supplied as existing OCI artifacts.
 
-For OCI input, Zarf will validate the artifact's existing subject against the selected target. A mismatch will fail creation. Artifact types and payload media types will come from the imported descriptors. Imported OCI artifacts will use the effective `omitUpstream` setting to control discovery of their own referrers in their source repositories.
+For explicit `oci` additions, Zarf will require an existing subject matching the selected target. An absent or mismatched subject will fail creation. Artifact types and payload media types will come from the imported descriptors. Imported OCI artifacts will use the effective `omitUpstream` setting to control discovery of their own upstream evidence in their source repositories.
 
-Zarf will validate source declarations, OCI structures, and descriptor integrity. Payload interpretation and trust assessment will be consumer operations. SBOM tools and signing tools can produce artifacts for this attachment mechanism.
+Zarf will validate source declarations, OCI structures, and descriptor integrity. Legacy normalization adapters will also interpret the structures and target claims needed for conversion. Signature verification and trust assessment will belong to explicit verification workflows and consumer policies. SBOM tools and signing tools can produce artifacts for this attachment mechanism.
 
 ### Generated image SBOMs
 
@@ -109,21 +110,29 @@ Discovery will use the source repository associated with each retained subject. 
 
 An image digest fixes image content while its referrer set can continue to change. The package will retain the artifact set observed during creation. Repeated use of that package will use the captured content. Recreating the same set will require its captured descriptors or a producer-curated immutable bundle.
 
-The discovery boundary will cover OCI subject relationships exposed by the configured source repositories. Legacy digest-tag conventions and alternate artifact repositories will require explicit discovery adapters or artifact declarations.
+#### Legacy signature and attestation discovery
+
+For each upstream subject, Zarf will also look for legacy Cosign `.sig` and `.att` tags derived from its digest in the configured source repository. These conventions are distinct from the standard referrers-tag fallback. A missing legacy tag will be an empty discovery result. Resolved tags will be recorded by immutable manifest digest. The [Cosign legacy storage specification](https://github.com/sigstore/cosign/blob/main/specs/SIGNATURE_SPEC.md#storage) describes this representation.
+
+Objects already expressing a matching OCI subject will be captured unchanged. Format-aware adapters will normalize legacy objects into subject-bound OCI referrers with artifact types and layouts accepted by supported Cosign consumers. Each entry's target claims will be checked against the selected manifest or index.
+
+Zarf will retain original legacy manifests, configs, layers, and annotations byte for byte. Normalization will preserve every signature or attestation entry, including original signed payload bytes, DSSE envelopes, certificate chains, and bundled verification material where present.
+
+Normalized manifests will have their own digests and record the source artifact digest and adapter version as conversion provenance. Original signatures will continue to authenticate their original signed payloads, while the new wrappers will record Zarf's association with the selected subject.
 
 ### Storage and inspection
 
 Zarf will store artifact manifests and blobs in the existing `images/` OCI layout. Retained artifact roots will be registered in the package-level `images/index.json`, which supports auxiliary descriptors under the [OCI layout specification](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md#indexjson-file). Upstream image indexes and artifact manifests will retain their exact bytes and digests.
 
-Package-local descriptor annotations will carry acquisition and origin context, including local paths, resolved source repositories, and whether artifacts were discovered, explicitly added, or generated. Identical artifacts will share content-addressed storage while retaining all applicable origins. Context will remain external to immutable upstream artifacts. Inspection will derive identities and subject relationships from the layout and expose their provenance alongside them.
+Package-local descriptor annotations will carry acquisition and origin context, including local paths, resolved source repositories, discovery methods, and whether artifacts were added or generated. Legacy descriptors will record their selected target and source tag, and normalized artifacts will expose conversion lineage. Identical artifacts will share content-addressed storage while retaining all applicable origins. Context will remain external to immutable upstream artifacts. Inspection will distinguish original and normalized representations, their subjects, and their provenance.
 
-CLI and SDK inspection will distinguish runnable images from attached artifacts and provide readers for selected payloads. Archiving, copying, filtering, repackaging, and supported conversions will preserve the artifacts associated with retained subjects, including nested attachments. A shared artifact will remain reachable for every retained subject that uses it.
+CLI and SDK inspection will distinguish runnable images from attached artifacts and provide readers for selected payloads. Archiving, copying, filtering, repackaging, and supported conversions will preserve the artifacts associated with retained subjects, including original legacy objects and their normalized representations. A shared artifact will remain reachable for every retained subject that uses it.
 
 ### Publication
 
-Deployment and resource mirroring will use a shared publication path for the retained graph. For each selected image destination, Zarf will publish the applicable subjects and artifacts with their existing digests and register their referrer relationships. Publication will read the captured content from the package.
+Deployment and resource mirroring will use a shared publication path for the retained graph. For each selected image destination, Zarf will copy applicable subjects and their required content and publish captured OCI referrers, normalized legacy evidence, explicit additions, and included generated SBOMs with their packaged digests. Original legacy objects will remain available for package inspection. Destination discovery and verification will use the published OCI representations.
 
-The `referrers-publish` feature will start at alpha and be disabled by default. CLI operators will enable it with `--features=referrers-publish=true`, and SDK callers will use the same feature setting. When enabled, it will publish the additional graph, covering preserved artifacts, explicit additions, and included generated image SBOMs.
+The `referrers-publish` feature will start at alpha and be disabled by default. CLI operators will enable it with `--features=referrers-publish=true`, and SDK callers will use the same feature setting. When enabled, it will publish the additional graph, including normalized legacy evidence.
 
 With the feature absent or disabled, deployment will follow the existing image path, including content referenced by retained image indexes and manifests. Captured referrers will remain available for inspection. Additional referrer capability checks, artifact uploads, and fallback-tag updates will run within the enabled publication path.
 
@@ -137,30 +146,34 @@ Consumers will choose which evidence to scan or verify and retain its document a
 
 Creation will capture upstream referrers by default, with `omitUpstream` providing an opt-out. Generated SBOM inclusion and explicit additions will opt creation into their respective behaviors. Publication will remain an operator choice applied at deployment or mirroring time.
 
-Packages using the artifact graph will record the minimum Zarf version required to read and preserve it. Compatible versions will support ordinary image deployment with publication disabled. Supported package transformations will retain subjects, artifact identities, acquisition context, and resource version requirements.
+Packages using the artifact graph will record the minimum Zarf version required to read and preserve it. Compatible versions will support ordinary image deployment with publication disabled. Supported package transformations will retain subjects, original and normalized artifact identities, acquisition context, conversion lineage, and resource version requirements.
 
 ## Risks and Mitigations
 
 - **Unexpected package growth or sensitive evidence:** Upstream capture will be bounded by resource limits and visible through artifact inspection. Authors can opt out with `omitUpstream: true`.
 - **Changing upstream attachments:** Packages will retain resolved artifact identities and their acquisition context, providing a fixed captured set for deployment.
 - **Incorrect subject association:** Creation will validate imported subjects and resolve explicit targets against the retained graph. Locally constructed wrappers will record the author's selected association.
-- **Confusion between preservation and trust:** Inspection will expose source evidence, while verification and scanning policies will evaluate its suitability.
+- **Loss of evidence during normalization:** Adapters will retain original objects, preserve all entries and verification material, reject unsupported conversions, and demonstrate compatibility with actual signature and attestation consumers.
+- **Confusion between preservation and trust:** Inspection will expose source evidence and conversion lineage. Verification workflows will evaluate original signed claims and signer trust.
 - **Destination interoperability:** Publication will exercise native referrers and safe fallback behavior, confirm relationships, and preserve concurrent destination entries.
 
 ## Test Plan
 
 - Exercise manifest and index subjects, platform normalization, root targeting, inherited defaults, explicit overrides, and shared subjects.
-- Verify default upstream capture, inherited `omitUpstream` settings, explicit `true` opt-outs, and explicit `false` overrides. Confirm explicit additions remain available when upstream capture is omitted.
+- Verify default upstream capture, inherited `omitUpstream` settings, explicit `true` opt-outs, and explicit `false` overrides. Confirm opt-outs cover native and legacy discovery while explicit additions remain available.
 - Capture direct and nested referrers through both discovery mechanisms, including pagination, shared content, changing attachment sets, and unknown artifact types.
+- Discover legacy `.sig` and `.att` objects for manifest and index subjects, covering missing and changing tags, configured repository boundaries, and evidence available through both native and legacy conventions.
+- Verify exact original identities, complete multi-entry payload and verification-material preservation, deterministic normalized identities, and conversion lineage. Keep distinct signatures and representations attributable to their sources.
+- Verify normalized signatures and attestations with supported Cosign consumers, including rejection of tampered signed material. Unsupported layouts, mismatched target claims, and lossy conversions will produce explicit creation errors.
 - Import pinned OCI artifacts and wrap local payloads. Verify source validation, explicit subject resolution, mismatch errors, deterministic construction, and exact byte preservation.
 - Exercise default-disabled generated SBOM inclusion, image-level inheritance, and manifest overrides independently of `omitUpstream` and additions. Verify exact payloads, deterministic wrappers, platform subjects, retained `sboms/` output, generation-skipped builds, and existing component behavior.
-- Inspect images and artifacts separately and verify identity, acquisition context, and graph preservation through copying, filtering, archiving, repackaging, and conversion.
+- Inspect images and artifacts separately and verify identity, acquisition context, original-to-normalized relationships, and graph preservation through copying, filtering, archiving, repackaging, and conversion.
 - Exercise discovery failures, unavailable content, descriptor mismatches, and resource limits with explicit creation errors.
-- Publish preserved, added, and generated artifacts to multiple repositories with native and fallback discovery, repeated operations, concurrent destination changes, and publication failures. Verify ordinary image operations with the publication feature absent or disabled.
+- Publish captured, normalized, added, and generated referrers to multiple repositories with native and fallback discovery, repeated operations, concurrent destination changes, and publication failures. Verify ordinary image operations with the publication feature absent or disabled.
 
 ## Drawbacks
 
-Default upstream capture adds discovery and storage work to package creation. Captured evidence can increase package size, and upstream attachment changes can alter newly created packages. Including generated image SBOMs adds wrapper metadata and can duplicate payload storage alongside `sboms/`. Image-layout consumers will need to preserve auxiliary artifacts and distinguish them from runnable images. Payload interpretation will continue to depend on consumer support and policy.
+Default upstream capture adds discovery and storage work to package creation. Captured evidence can increase package size, and upstream attachment changes can alter newly created packages. Legacy discovery adds tag lookups, and normalization adds format-specific compatibility work, representations, and possible creation failures. Including generated image SBOMs adds wrapper metadata and can duplicate payload storage alongside `sboms/`. Image-layout consumers will need to preserve auxiliary artifacts and distinguish them from runnable images. Payload interpretation will continue to depend on consumer support and policy.
 
 ## Alternatives
 
