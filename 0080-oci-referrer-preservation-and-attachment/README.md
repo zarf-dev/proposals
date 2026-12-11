@@ -8,7 +8,7 @@ Zarf will keep image attachments such as SBOMs, signatures, and provenance by de
 
 Images and their release evidence need to remain available together when moved into disconnected environments.
 
-Zarf will use a shared workflow to collect upstream artifacts and add author-supplied documents. Zarf and other tools can use the packaged documents for vulnerability scanning, signature verification, and policy checks.
+Zarf will use a shared workflow to collect upstream artifacts and add author-supplied documents, so new artifact types can use the same package controls. Zarf and other tools can use the packaged documents for vulnerability scanning, signature verification, and policy checks.
 
 ### Goals
 
@@ -80,13 +80,15 @@ For example, an arm64 package can contain the arm64 image plus the index files a
 
 Upstream collection includes OCI referrers and legacy Cosign signatures and attestations. `omitUpstream: true` will skip their discovery and conversion. Generated SBOM inclusion and explicit additions, including remote inputs, will remain independent. Each `add` list applies to its declared target.
 
+Collecting by default keeps newly published evidence with the release, while the opt-out lets authors limit package size or sensitive attachments.
+
 An omitted platform-level `omitUpstream` will inherit the image setting. Explicit `false` will override an image-level `true`. Serialization and conversion will preserve that distinction.
 
 When declarations share an image or artifact, Zarf will keep their collected attachments together and record all source locations.
 
 ### Additional artifacts
 
-Each addition will select exactly one source.
+Each addition will select exactly one source. This lets authors include vendor-delivered files or organization-specific release evidence alongside discovered artifacts.
 
 | Source | Required information | Creation behavior |
 | --- | --- | --- |
@@ -101,7 +103,7 @@ Zarf will check source declarations and the digests and sizes of copied content.
 
 ### Generated image SBOMs
 
-`includeGeneratedSBOM` will attach image SBOMs produced by the existing generation workflow. The generation and skip settings will continue to apply independently of upstream collection and explicit additions.
+`includeGeneratedSBOM` will attach image SBOMs produced by the existing generation workflow. The generation and skip settings will continue to apply independently of upstream collection and explicit additions. This makes Zarf's inventory available to registry-based consumers while authors choose whether to store the additional OCI copy.
 
 Zarf will use the [local-input wrapper](#additional-artifacts) with the original Syft JSON bytes and `application/vnd.syft+json` as both artifact and payload type. Its subject will be the final platform-manifest digest.
 
@@ -111,7 +113,7 @@ Generated files will remain under `sboms/` for existing consumers. An image-leve
 
 ### Referrer capture
 
-Zarf will discover attachments through the native Referrers API or the standard referrers-tag fallback, following the [OCI distribution specification](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#listing-referrers). It will read every page, collect nested attachments, and copy the content needed by packaged images and artifacts. Source indexes kept for verification will use the [index-evidence format](#index-evidence-artifacts).
+Zarf will use the native Referrers API when available and the standard referrers-tag fallback otherwise, following the [OCI distribution specification](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#listing-referrers). It will read every page, collect nested attachments, and copy the content needed by packaged images and artifacts. Source indexes kept for verification will use the [index-evidence format](#index-evidence-artifacts).
 
 Discovery will use each subject's source repository. Zarf will deduplicate content by digest and keep its source locations. Limits on artifact count, transferred bytes, and traversal depth will bound collection. Lookup errors, missing required content, integrity failures, or exceeded limits will fail creation.
 
@@ -121,9 +123,9 @@ Attachments can change while an image digest stays the same. Each package will k
 
 Zarf will also look for Cosign `.sig` and `.att` tags derived from each subject digest. A missing tag will mean an empty result. Found tags will be resolved to manifest digests. This is separate from the standard referrers-tag fallback. See [Cosign legacy storage](https://github.com/sigstore/cosign/blob/main/specs/SIGNATURE_SPEC.md#storage).
 
-Objects with matching OCI subjects will be copied unchanged. Legacy objects will be converted to OCI referrers in formats supported by Cosign, after checking each entry's claimed target.
+Objects with matching OCI subjects will be copied unchanged. Legacy objects will be converted to OCI referrers in formats supported by Cosign, after checking each entry's claimed target. Conversion lets older evidence use the same registry discovery and publication path as newer releases.
 
-Zarf will keep the original manifests, configs, layers, and annotations byte for byte. Conversion will preserve every entry's signed payload, signatures, DSSE envelope, certificate chain, and bundled verification material.
+Zarf will keep the original manifests, configs, layers, and annotations byte for byte. Conversion will preserve every entry's signed payload, signatures, DSSE envelope, certificate chain, and bundled verification material. Keeping the originals also lets consumers audit the conversion.
 
 Converted artifacts will get new manifest digests and record the original artifact digest and converter version. Their wrappers will link the evidence to the selected subject. Producer signatures will continue to cover the original signed payloads.
 
@@ -133,7 +135,7 @@ Artifacts will be stored in the existing `images/` OCI layout and registered in 
 
 #### Index-evidence artifacts
 
-Zarf will wrap each saved index path in an artifact attached to the selected platform manifest:
+Storing indexes as files keeps the signed index available while image downloads follow the package's platform selection. Zarf will wrap each saved index path in an artifact attached to the selected platform manifest:
 
 | Part | Value |
 | --- | --- |
