@@ -2,27 +2,26 @@
 
 ## Summary
 
-Zarf will capture upstream referrers by default, normalize legacy Cosign evidence into OCI referrers, and allow package authors to include generated image SBOMs and attach additional artifacts. The resulting graph will be retained through package operations and optional registry publication, preserving original artifact identities alongside normalized representations.
+Zarf will keep image attachments such as SBOMs, signatures, and provenance by default when packaging images. Authors can add local or remote artifacts and include Zarf-generated image SBOMs. An optional deployment feature will publish the packaged attachments alongside the images.
 
 ## Motivation
 
-Container images are distributed alongside SBOMs, signatures, provenance, and other release evidence. Preserving those relationships makes the evidence available when images move into disconnected environments.
+Images and their release evidence need to remain available together when moved into disconnected environments.
 
-A shared transport mechanism will let authors retain upstream artifacts and add their own documents through the same package workflow. Consumers can then select evidence for vulnerability scanning, signature verification, or policy evaluation. Separately Zarf can utilize these artifacts as a basis for performing an operation - such as signature verification - on the resolved graph.
+Zarf will use a shared workflow to collect upstream artifacts and add author-supplied documents. Zarf and other tools can use the packaged documents for vulnerability scanning, signature verification, and policy checks.
 
 ### Goals
 
-- Capture discoverable upstream OCI referrers for selected packaged subjects by default.
-- Discover legacy Cosign signatures and attestations and normalize them into consumer-compatible OCI referrers.
-- Accept additional local payloads and existing remote OCI artifacts.
-- Include generated image SBOMs as referrers through an explicit content-selection field.
-- Preserve upstream manifests, payloads, subjects, and digests.
-- Provide graph-backed inspection and consistent preservation through package transformations.
-- Publish retained artifacts alongside their subjects through an operator-controlled feature.
+- Collect upstream OCI referrers by default and preserve their bytes and digests.
+- Convert legacy Cosign signatures and attestations to supported OCI formats while keeping the originals.
+- Accept local documents, remote OCI artifacts, and generated image SBOMs.
+- Keep the index files needed to verify a selected platform image.
+- Let users inspect attachments and retain them when packages are copied, filtered, or repackaged.
+- Publish attachments with their images when the operator enables publication.
 
 ## Proposal
 
-Authors will configure `referrers` at the image and platform-manifest levels. `omitUpstream` will control automatic discovery, capture, and legacy normalization, `includeGeneratedSBOM` will select generated image SBOMs for attachment, and `add` will declare additional artifacts. All three will contribute to the package's image OCI layout.
+Authors will configure attachments through `referrers`. The same fields can be set on an image or one of its platform manifests.
 
 The following example illustrates the proposed authoring syntax. The digest values are illustrative, and the image reference identifies a multi-platform index.
 
@@ -51,31 +50,39 @@ components:
               includeGeneratedSBOM: false
 ```
 
-The `linux/amd64` manifest will include generated and local SBOM referrers with upstream discovery disabled. The index and `linux/arm64/v8` manifest will preserve upstream referrers, while the arm64 generated SBOM will retain its existing `sboms/` representation.
+The index and arm64 manifest will keep upstream attachments. The amd64 manifest will include the local document and generated SBOM, with upstream discovery disabled. Both platforms will keep their existing generated files under `sboms/`.
 
 ### Subjects and image selection
 
-An OCI `subject` is a descriptor identifying another manifest. It can identify a platform-specific image manifest, an image index, or another artifact's manifest. An attachment to an index is associated with that index digest. Platform manifests have their own referrer relationships. See the [OCI manifest](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md#image-manifest-property-descriptions) and [index](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-index.md) specifications.
+An artifact's OCI `subject` identifies the manifest it is attached to. This can be an image manifest, a multi-platform index, or another artifact. Each has its own attachments. See the [OCI manifest](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md#image-manifest-property-descriptions) and [index](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-index.md) specifications.
 
-Existing image selection will establish the retained image graph. Tags will follow package architecture selection, manifest-digest references will retain the exact manifest, and index-digest references will retain the index and its members. Index-level evidence will require retention of its subject index.
+Tags will follow package architecture selection. An image-manifest digest will select that exact image. An explicit index-digest image reference will keep the index and all referenced images.
 
-`images[].manifests[]` will select platform-specific manifests using `os/architecture[/variant]` strings and optional manifest digest constraints. Zarf will normalize platforms before matching. Invalid constraints and ambiguous selections will fail creation.
+`images[].manifests[]` will select platform manifests using `os/architecture[/variant]` strings and optional digest constraints. Zarf will normalize platform names before matching. Invalid or ambiguous selections will fail creation.
 
-Image-level additions will target the retained root of the image reference. Manifest-level additions will target the selected platform manifest. An addition may specify a `subject` digest to target another retained manifest, including an imported artifact. Zarf will resolve that digest to its packaged descriptor and validate the association before completing creation.
+Image-level additions will attach to the packaged image manifest or index. Platform-level additions will attach to that platform manifest. An addition can use `subject` to name another packaged manifest by digest, including an imported artifact or an index saved for verification.
+
+#### Keeping indexes for verification
+
+An image may be signed at its multi-platform index even when Zarf packages one platform. Zarf will keep the original index files and their attachments so a verifier can check that the selected image belongs to the signed index.
+
+The image-level `omitUpstream` setting will control this collection. Zarf will save indexes read during platform selection, including nested indexes. Platform-level overrides will control attachments found directly on the platform manifest.
+
+For example, an arm64 package can contain the arm64 image plus the index files and evidence needed to verify it. An explicit index-digest image reference will still include all referenced images.
 
 ### Referrer controls
 
 | Field | Image-level behavior | Manifest-level behavior |
 | --- | --- | --- |
-| `omitUpstream` | Defaults to `false`, capturing OCI referrers and normalizing legacy Cosign evidence for the retained root and supplying the default for retained platform manifests. | Inherit when omitted, otherwise use the explicit boolean value. |
-| `includeGeneratedSBOM` | Defaults to `false`. Supplies the inclusion default for generated SBOMs of retained platform manifests. | Inherit or override the image-level setting. |
-| `add` | Attach the declared artifacts to the retained root. | Attach the declared artifacts to the selected manifest. |
+| `omitUpstream` | Defaults to `false`. Controls upstream collection for the image and source indexes, and supplies the platform default. | Inherit when omitted, otherwise use the explicit value for direct platform attachments. |
+| `includeGeneratedSBOM` | Defaults to `false`. Supplies the default for attaching each platform's generated SBOM. | Inherit or override the image setting. |
+| `add` | Attach to the packaged image manifest or index. | Attach to this platform manifest. |
 
-Upstream evidence includes OCI referrers and legacy Cosign signature and attestation objects automatically discovered for a selected subject. Setting `omitUpstream: true` will skip their discovery, capture, and normalization. Explicit additions, including remote OCI inputs, and generated SBOM inclusion will remain independent. Each `add` list will apply only to its declared target.
+Upstream collection includes OCI referrers and legacy Cosign signatures and attestations. `omitUpstream: true` will skip their discovery and conversion. Generated SBOM inclusion and explicit additions, including remote inputs, will remain independent. Each `add` list applies to its declared target.
 
-An omitted manifest-level `omitUpstream` will inherit the image setting. Explicit `false` will enable capture even when the image setting is `true`. Validation, serialization, and conversion will preserve the distinction between omission and an explicit boolean value.
+An omitted platform-level `omitUpstream` will inherit the image setting. Explicit `false` will override an image-level `true`. Serialization and conversion will preserve that distinction.
 
-Upstream capture will be additive across declarations. Capture of a shared subject will contribute its artifacts to the shared content store, with acquisition locations retained for inspection.
+When declarations share an image or artifact, Zarf will keep their collected attachments together and record all source locations.
 
 ### Additional artifacts
 
@@ -83,100 +90,127 @@ Each addition will select exactly one source.
 
 | Source | Required information | Creation behavior |
 | --- | --- | --- |
-| `local` | Nonempty `path`, `artifactType`, and payload `mediaType` | Read the payload and construct a subject-bound OCI artifact. |
-| `oci` | A fully qualified `reference` pinned to an artifact manifest digest | Import the artifact and its referenced content with their original identities. |
+| `local` | Nonempty `path`, `artifactType`, and payload `mediaType` | Wrap the file as an OCI artifact attached to the selected subject. |
+| `oci` | Fully qualified `reference` pinned to an artifact manifest digest | Copy the artifact and its content unchanged. |
 
-For local input, Zarf will preserve the payload bytes and construct an OCI image manifest with the selected subject, declared artifact type, one payload layer, and the [OCI empty JSON config](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md#guidance-for-an-empty-descriptor). Wrapper construction will be deterministic for the same subject, types, and payload. Remote documents can be supplied as existing OCI artifacts.
+For local input, Zarf will use the original file bytes as one layer in an OCI manifest, with the declared types, selected subject, and [OCI empty JSON config](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md#guidance-for-an-empty-descriptor). The same file, types, and subject will produce the same wrapper.
 
-For explicit `oci` additions, Zarf will require an existing subject matching the selected target. An absent or mismatched subject will fail creation. Artifact types and payload media types will come from the imported descriptors. Imported OCI artifacts will use the effective `omitUpstream` setting to control discovery of their own upstream evidence in their source repositories.
+An explicit `oci` input will need an existing subject matching the selected target. A missing or different subject will fail creation. Zarf will copy its types and content unchanged and use `omitUpstream` to decide whether to collect its attachments.
 
-Zarf will validate source declarations, OCI structures, and descriptor integrity. Legacy normalization adapters will also interpret the structures and target claims needed for conversion. Signature verification and trust assessment will belong to explicit verification workflows and consumer policies. SBOM tools and signing tools can produce artifacts for this attachment mechanism.
+Zarf will check source declarations and the digests and sizes of copied content. Invalid input or a failed integrity check will stop creation.
 
 ### Generated image SBOMs
 
-When `includeGeneratedSBOM` is enabled for a platform manifest, Zarf will add its generated SBOM to the OCI layout during creation. Existing generation settings will determine which documents are produced. Generation-skipped builds will continue applying `omitUpstream` and `add` while retaining their existing generation-skip behavior.
+`includeGeneratedSBOM` will attach image SBOMs produced by the existing generation workflow. The generation and skip settings will continue to apply independently of upstream collection and explicit additions.
 
-Zarf will wrap the generated Syft JSON bytes using the [local-input construction rules](#additional-artifacts), with `application/vnd.syft+json` as the artifact type and payload media type. Each wrapper will target the final platform-manifest digest described by the document. Wrapper construction will be deterministic for the same subject and payload.
+Zarf will use the [local-input wrapper](#additional-artifacts) with the original Syft JSON bytes and `application/vnd.syft+json` as both artifact and payload type. Its subject will be the final platform-manifest digest.
 
-Generated documents will remain available under `sboms/` for existing consumers. For an index, the image-level setting will apply to its retained platform manifests. Component SBOMs will retain their existing generation and storage workflow.
+Generated files will remain under `sboms/` for existing consumers. An image-level setting will apply to the generated SBOMs of its platform manifests. Component SBOM generation and storage will stay as they are.
 
 ## Design Details
 
 ### Referrer capture
 
-Subjects selected for upstream capture will seed discovery through the native OCI Referrers API or the standard referrers-tag fallback. Zarf will enumerate every page, follow referrer relationships recursively, and copy the required manifests, configs, layers, and index members. This will preserve attachments to artifacts, such as signatures targeting an SBOM manifest. Discovery follows the [OCI distribution contract](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#listing-referrers).
+Zarf will discover attachments through the native Referrers API or the standard referrers-tag fallback, following the [OCI distribution specification](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#listing-referrers). It will read every page, collect nested attachments, and copy the content needed by packaged images and artifacts. Source indexes kept for verification will use the [index-evidence format](#index-evidence-artifacts).
 
-Discovery will use the source repository associated with each retained subject. Repeated encounters will be deduplicated by digest while retaining their acquisition locations. Limits on artifact count, transferred bytes, and traversal depth will bound the work. Discovery failures, unavailable referenced content, integrity failures, and exceeded limits will fail creation.
+Discovery will use each subject's source repository. Zarf will deduplicate content by digest and keep its source locations. Limits on artifact count, transferred bytes, and traversal depth will bound collection. Lookup errors, missing required content, integrity failures, or exceeded limits will fail creation.
 
-An image digest fixes image content while its referrer set can continue to change. The package will retain the artifact set observed during creation. Repeated use of that package will use the captured content. Recreating the same set will require its captured descriptors or a producer-curated immutable bundle.
+Attachments can change while an image digest stays the same. Each package will keep the set collected during creation. Recreating that set will require the recorded artifact digests or an immutable bundle prepared by the producer.
 
-#### Legacy signature and attestation discovery
+#### Legacy signatures and attestations
 
-For each upstream subject, Zarf will also look for legacy Cosign `.sig` and `.att` tags derived from its digest in the configured source repository. These conventions are distinct from the standard referrers-tag fallback. A missing legacy tag will be an empty discovery result. Resolved tags will be recorded by immutable manifest digest. The [Cosign legacy storage specification](https://github.com/sigstore/cosign/blob/main/specs/SIGNATURE_SPEC.md#storage) describes this representation.
+Zarf will also look for Cosign `.sig` and `.att` tags derived from each subject digest. A missing tag will mean an empty result. Found tags will be resolved to manifest digests. This is separate from the standard referrers-tag fallback. See [Cosign legacy storage](https://github.com/sigstore/cosign/blob/main/specs/SIGNATURE_SPEC.md#storage).
 
-Objects already expressing a matching OCI subject will be captured unchanged. Format-aware adapters will normalize legacy objects into subject-bound OCI referrers with artifact types and layouts accepted by supported Cosign consumers. Each entry's target claims will be checked against the selected manifest or index.
+Objects with matching OCI subjects will be copied unchanged. Legacy objects will be converted to OCI referrers in formats supported by Cosign, after checking each entry's claimed target.
 
-Zarf will retain original legacy manifests, configs, layers, and annotations byte for byte. Normalization will preserve every signature or attestation entry, including original signed payload bytes, DSSE envelopes, certificate chains, and bundled verification material where present.
+Zarf will keep the original manifests, configs, layers, and annotations byte for byte. Conversion will preserve every entry's signed payload, signatures, DSSE envelope, certificate chain, and bundled verification material.
 
-Normalized manifests will have their own digests and record the source artifact digest and adapter version as conversion provenance. Original signatures will continue to authenticate their original signed payloads, while the new wrappers will record Zarf's association with the selected subject.
+Converted artifacts will get new manifest digests and record the original artifact digest and converter version. Their wrappers will link the evidence to the selected subject. Producer signatures will continue to cover the original signed payloads.
 
 ### Storage and inspection
 
-Zarf will store artifact manifests and blobs in the existing `images/` OCI layout. Retained artifact roots will be registered in the package-level `images/index.json`, which supports auxiliary descriptors under the [OCI layout specification](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md#indexjson-file). Upstream image indexes and artifact manifests will retain their exact bytes and digests.
+Artifacts will be stored in the existing `images/` OCI layout and registered in its root `images/index.json`, as allowed by the [OCI layout specification](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md#indexjson-file). Original image indexes and artifact manifests will keep their bytes and digests.
 
-Package-local descriptor annotations will carry acquisition and origin context, including local paths, resolved source repositories, discovery methods, and whether artifacts were added or generated. Legacy descriptors will record their selected target and source tag, and normalized artifacts will expose conversion lineage. Identical artifacts will share content-addressed storage while retaining all applicable origins. Context will remain external to immutable upstream artifacts. Inspection will distinguish original and normalized representations, their subjects, and their provenance.
+#### Index-evidence artifacts
 
-CLI and SDK inspection will distinguish runnable images from attached artifacts and provide readers for selected payloads. Archiving, copying, filtering, repackaging, and supported conversions will preserve the artifacts associated with retained subjects, including original legacy objects and their normalized representations. A shared artifact will remain reachable for every retained subject that uses it.
+Zarf will wrap each saved index path in an artifact attached to the selected platform manifest:
+
+| Part | Value |
+| --- | --- |
+| Artifact type | `application/vnd.zarf.image-index-evidence.v1` |
+| Subject | The selected platform manifest |
+| Config | OCI empty JSON config |
+| Layers | Original index files, ordered from the outer index toward the selected platform |
+| Layer media type | `application/octet-stream` |
+| Layer annotation | `dev.zarf.evidence.original-media-type` records the original index media type |
+
+Copying will treat these layers as files, while verification readers will parse them as indexes. Layer digests and sizes will match the original index bytes. The same subject and index path will produce the same artifact, and shared index files will be stored once.
+
+#### Inspecting and copying packages
+
+Layout descriptor annotations will record local paths, source repositories, discovery methods, and added or generated origins. Legacy objects will record their target and source tag. Converted artifacts will identify their originals. These records will stay outside original artifact manifests, preserving their digests. Identical artifacts will retain all their source records.
+
+CLI and SDK inspection will show packaged images, attachments, saved indexes, and source details, and provide readers for their content. Copying, filtering, archiving, repackaging, and supported schema conversion will keep the attachments and index files needed by retained images, including legacy originals and converted artifacts. Shared content will remain available to every retained image that uses it.
 
 ### Publication
 
-Deployment and resource mirroring will use a shared publication path for the retained graph. For each selected image destination, Zarf will copy applicable subjects and their required content and publish captured OCI referrers, normalized legacy evidence, explicit additions, and included generated SBOMs with their packaged digests. Original legacy objects will remain available for package inspection. Destination discovery and verification will use the published OCI representations.
+Deployment and resource mirroring will publish selected images and their OCI attachments using the packaged digests. Index signatures and provenance will keep their original subjects. Legacy originals will remain available in the package.
 
-The `referrers-publish` feature will start at alpha and be disabled by default. CLI operators will enable it with `--features=referrers-publish=true`, and SDK callers will use the same feature setting. When enabled, it will publish the additional graph, including normalized legacy evidence.
+Complete indexes will be published with all referenced images. Saved index copies will be published as files inside index-evidence artifacts. Their attachments will keep the original index subject digests, as allowed by the [OCI publication contract](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#push).
 
-With the feature absent or disabled, deployment will follow the existing image path, including content referenced by retained image indexes and manifests. Captured referrers will remain available for inspection. Additional referrer capability checks, artifact uploads, and fallback-tag updates will run within the enabled publication path.
+A verifier that understands index-evidence artifacts will read the saved files and check the index signatures. Publishing the original index and all referenced images will support tools that fetch the index through the registry manifest endpoint.
 
-Enabled publication will require confirmation of the resulting referrer relationships. Failures will stop the operation. Repeated publication will be idempotent and preserve unrelated destination referrers. Safe fallback-index updates will require conditional writes or an enforced single-writer policy.
+The alpha `referrers-publish` feature will be disabled by default. CLI users will enable it with `--features=referrers-publish=true`, and SDK callers will use the same setting. It will cover all included OCI attachments, including converted legacy objects and saved indexes.
+
+With the feature absent or disabled, deployment will copy the selected images and their normal content. Attachments will remain available for package inspection. Referrer checks, additional artifact uploads, and fallback-tag updates will run only when publication is enabled.
+
+Publication errors will stop deployment or mirroring. Zarf will confirm publication. Repeated publication will reuse existing artifacts and referrer entries while preserving unrelated referrers. Fallback-index updates will require conditional writes or an enforced single-writer policy.
 
 ### Evidence consumption
 
-Consumers will choose which evidence to scan or verify and retain its document and subject attribution. Checksums and digests will establish content integrity. Verification workflows and consumer policies will assess signer trust and payload claims.
+Consumers will choose which documents to scan or verify and keep each document's identity and associated manifest with the result. Checksums and digests will check content integrity. Verification workflows will apply signer and trust policies.
+
+A verifier using saved index files will:
+
+1. Verify the signature or provenance for the original index digest using the configured trust policy and packaged verification material.
+2. Check each index file's digest and size, including intermediate indexes.
+3. Follow the index entries to the selected platform-manifest digest.
+4. Check that this is the manifest being deployed.
 
 ### Compatibility and rollout
 
-Creation will capture upstream referrers by default, with `omitUpstream` providing an opt-out. Generated SBOM inclusion and explicit additions will opt creation into their respective behaviors. Publication will remain an operator choice applied at deployment or mirroring time.
+Upstream collection will be enabled by default, with `omitUpstream` as the opt-out. Authors will choose generated SBOM inclusion and explicit additions. Operators will choose publication separately.
 
-Packages using the artifact graph will record the minimum Zarf version required to read and preserve it. Compatible versions will support ordinary image deployment with publication disabled. Supported package transformations will retain subjects, original and normalized artifact identities, acquisition context, conversion lineage, and resource version requirements.
+Packages will record the minimum Zarf version needed to read and preserve their attachments and saved indexes. Supported conversions will retain image and artifact digests, index files, source records, and links between original and converted artifacts.
 
 ## Risks and Mitigations
 
-- **Unexpected package growth or sensitive evidence:** Upstream capture will be bounded by resource limits and visible through artifact inspection. Authors can opt out with `omitUpstream: true`.
-- **Changing upstream attachments:** Packages will retain resolved artifact identities and their acquisition context, providing a fixed captured set for deployment.
-- **Incorrect subject association:** Creation will validate imported subjects and resolve explicit targets against the retained graph. Locally constructed wrappers will record the author's selected association.
-- **Loss of evidence during normalization:** Adapters will retain original objects, preserve all entries and verification material, reject unsupported conversions, and demonstrate compatibility with actual signature and attestation consumers.
-- **Confusion between preservation and trust:** Inspection will expose source evidence and conversion lineage. Verification workflows will evaluate original signed claims and signer trust.
-- **Destination interoperability:** Publication will exercise native referrers and safe fallback behavior, confirm relationships, and preserve concurrent destination entries.
+- **Larger packages or sensitive evidence:** Collection limits and `omitUpstream` will give authors control over what is collected.
+- **Wrong image association:** Creation will check imported subjects and resolve declared targets to packaged manifests.
+- **Index handling:** Inspection and copying will distinguish complete image indexes from saved index files.
+- **Loss during legacy conversion:** Zarf will keep originals, reject unsupported conversions, and verify compatibility with supported consumers.
+- **Untrusted claims:** Source records will identify where evidence came from, and verification policies will determine whether to trust it.
+- **Registry differences:** Publication will confirm attachments and use safe fallback-index updates.
 
 ## Test Plan
 
-- Exercise manifest and index subjects, platform normalization, root targeting, inherited defaults, explicit overrides, and shared subjects.
-- Verify default upstream capture, inherited `omitUpstream` settings, explicit `true` opt-outs, and explicit `false` overrides. Confirm opt-outs cover native and legacy discovery while explicit additions remain available.
-- Capture direct and nested referrers through both discovery mechanisms, including pagination, shared content, changing attachment sets, and unknown artifact types.
-- Discover legacy `.sig` and `.att` objects for manifest and index subjects, covering missing and changing tags, configured repository boundaries, and evidence available through both native and legacy conventions.
-- Verify exact original identities, complete multi-entry payload and verification-material preservation, deterministic normalized identities, and conversion lineage. Keep distinct signatures and representations attributable to their sources.
-- Verify normalized signatures and attestations with supported Cosign consumers, including rejection of tampered signed material. Unsupported layouts, mismatched target claims, and lossy conversions will produce explicit creation errors.
-- Import pinned OCI artifacts and wrap local payloads. Verify source validation, explicit subject resolution, mismatch errors, deterministic construction, and exact byte preservation.
-- Exercise default-disabled generated SBOM inclusion, image-level inheritance, and manifest overrides independently of `omitUpstream` and additions. Verify exact payloads, deterministic wrappers, platform subjects, retained `sboms/` output, generation-skipped builds, and existing component behavior.
-- Inspect images and artifacts separately and verify identity, acquisition context, original-to-normalized relationships, and graph preservation through copying, filtering, archiving, repackaging, and conversion.
-- Exercise discovery failures, unavailable content, descriptor mismatches, and resource limits with explicit creation errors.
-- Publish captured, normalized, added, and generated referrers to multiple repositories with native and fallback discovery, repeated operations, concurrent destination changes, and publication failures. Verify ordinary image operations with the publication feature absent or disabled.
+- Exercise platform selection, manifest and index references, nested indexes, and invalid or ambiguous selections.
+- Verify default collection, inherited `omitUpstream`, explicit `true` opt-outs and `false` overrides, and separate image-index and platform settings.
+- Package a selected platform with index-only signatures and provenance. Keep the required index files and verify offline with other platforms absent. Explicit index-digest references will retain all images.
+- Exercise both OCI discovery mechanisms, pagination, nested attachments, unknown artifact types, changing attachment sets, duplicate evidence, and repository boundaries.
+- Discover legacy `.sig` and `.att` objects, including missing and changing tags. Verify every original entry, payload, and verification record survives conversion, with repeatable output and source links.
+- Verify converted signatures and attestations with supported Cosign consumers. Tampered signed material will fail verification. Unsupported or lossy conversions and mismatched target claims will fail creation.
+- Verify local and pinned OCI additions, source validation, missing or mismatched subjects, exact bytes, and deterministic wrappers.
+- Exercise generated SBOM inclusion defaults, inheritance, overrides, and skipped generation. Keep existing `sboms/` output and component behavior.
+- Copy, filter, archive, repackage, and convert packages while retaining attachments, source links, and shared index files. Check that index-evidence layers are copied as files. Missing or modified index files and a different deployed manifest will fail verification.
+- Exercise collection limits, missing required content, and integrity failures. Publish all attachment types to multiple repositories, including index evidence and complete indexes. Cover repeat publication, concurrent updates, registry failures, and both publication feature states.
 
 ## Drawbacks
 
-Default upstream capture adds discovery and storage work to package creation. Captured evidence can increase package size, and upstream attachment changes can alter newly created packages. Legacy discovery adds tag lookups, and normalization adds format-specific compatibility work, representations, and possible creation failures. Including generated image SBOMs adds wrapper metadata and can duplicate payload storage alongside `sboms/`. Image-layout consumers will need to preserve auxiliary artifacts and distinguish them from runnable images. Payload interpretation will continue to depend on consumer support and policy.
+Upstream collection adds registry requests and package data. Legacy conversion needs format-specific code and verifier testing. Saved indexes need supporting readers, and keeping SBOMs in both `sboms/` and the OCI layout can duplicate storage. Consumers will still need policies for selecting and trusting evidence.
 
 ## Alternatives
 
-- **Explicit artifact selection:** Authors can enumerate artifact digests to curate a bounded evidence set. This provides precise inputs and increases configuration work.
-- **Producer-curated bundles:** Producers can assemble immutable OCI bundles containing the image and its release evidence. Zarf can preserve the declared graph, with bundle assembly owned by the producer.
-- **External staging:** Registry tools can prepare a curated graph before packaging. Zarf will still need graph-preserving package operations to carry that content into disconnected environments.
+- **Explicit artifact selection:** Listing artifact digests gives authors precise control at the cost of more configuration.
+- **Producer-curated bundles:** Producers can assemble immutable bundles containing images and their release evidence.
+- **External staging:** Registry tools can prepare the content before packaging, with Zarf keeping it intact through package operations.
