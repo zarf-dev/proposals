@@ -2,7 +2,7 @@
 
 ## Summary
 
-Zarf will keep image attachments such as SBOMs, signatures, and provenance by default when packaging images. Authors can add local or remote artifacts and include Zarf-generated image SBOMs. An optional deployment feature will publish the packaged attachments alongside the images.
+Zarf will keep image attachments such as SBOMs, signatures, and provenance by default when packaging images. Authors can add local or remote artifacts and include Zarf-generated image SBOMs. Deployment will publish the packaged attachments alongside the images by default, and operators can skip publication when it is not needed.
 
 ## Motivation
 
@@ -17,7 +17,7 @@ Zarf will use a shared workflow to collect upstream artifacts and add author-sup
 - Accept local documents, remote OCI artifacts, and generated image SBOMs.
 - Keep the index files needed to verify a selected platform image.
 - Let users inspect attachments and retain them when packages are copied, filtered, or repackaged.
-- Publish attachments with their images when the operator enables publication.
+- Publish attachments with their images by default, with an operator opt-out.
 
 ## Proposal
 
@@ -162,9 +162,9 @@ Complete indexes will be published with all referenced images. Saved index copie
 
 A verifier that understands index-evidence artifacts will read the saved files and check the index signatures. Publishing the original index and all referenced images will support tools that fetch the index through the registry manifest endpoint.
 
-The alpha `referrers-publish` feature will be disabled by default. CLI users will enable it with `--features=referrers-publish=true`, and SDK callers will use the same setting. It will cover all included OCI attachments, including converted legacy objects and saved indexes.
+Deployment and resource mirroring will publish attachments by default. Operators can skip publication with `--skip-referrers` on `zarf package deploy` and `zarf package mirror-resources`, and SDK callers will use the corresponding deploy and mirror option. Skipping publication reduces deployment time and avoids registry writes when the target environment does not need the attachments. Publication will cover all included OCI attachments, including converted legacy objects and saved indexes. While the [`referrers` feature](#feature-flag) is in development, publication will run only when the feature is enabled.
 
-With the feature absent or disabled, deployment will copy the selected images and their normal content. Attachments will remain available for package inspection. Referrer checks, additional artifact uploads, and fallback-tag updates will run only when publication is enabled.
+When publication is skipped, deployment will copy the selected images and their normal content and will report that packaged attachments were not published. Attachments will remain available for package inspection. Referrer checks, additional artifact uploads, and fallback-tag updates will run only when publication is enabled. Packages without attachments will deploy as they do today.
 
 Publication errors will stop deployment or mirroring. Zarf will confirm publication. Repeated publication will reuse existing artifacts and referrer entries while preserving unrelated referrers. Fallback-index updates will require conditional writes or an enforced single-writer policy.
 
@@ -181,9 +181,24 @@ A verifier using saved index files will:
 
 ### Compatibility and rollout
 
-Upstream collection will be enabled by default, with `omitUpstream` as the opt-out. Authors will choose generated SBOM inclusion and explicit additions. Operators will choose publication separately.
+Upstream collection will be enabled by default, with `omitUpstream` as the opt-out. Authors will choose generated SBOM inclusion and explicit additions. Publication will be enabled by default, with `--skip-referrers` as the operator opt-out.
 
 Packages will record the minimum Zarf version needed to read and preserve their attachments and saved indexes. Supported conversions will retain image and artifact digests, index files, source records, and links between original and converted artifacts.
+
+#### Feature flag
+
+The capability will be developed behind a single alpha `referrers` feature, disabled by default. CLI users will enable it with `--features=referrers=true`.
+
+The feature will gate operations that produce or publish attachments:
+
+| Operation | Feature disabled | Feature enabled |
+| --- | --- | --- |
+| Package creation | Zarf will not collect upstream attachments. A definition that declares `referrers` will fail with an error that names the feature. | Zarf will collect, add, and generate attachments as configured. |
+| Deployment and resource mirroring | Zarf will deploy images without publishing attachments. `--skip-referrers` will be accepted and have no effect. | Zarf will publish attachments by default. Operators can skip publication with `--skip-referrers`. |
+
+The feature will not gate preservation or inspection. Any Zarf version that understands attachments will keep them when copying, filtering, archiving, or repackaging packages, and will show them during inspection, whether or not the feature is enabled. A disabled feature will never remove attachments from an existing package.
+
+At general availability, the feature will be retired. Upstream collection will then be enabled by default with `omitUpstream` as the opt-out, and publication will be enabled by default with `--skip-referrers` as the opt-out.
 
 ## Risks and Mitigations
 
@@ -192,7 +207,7 @@ Packages will record the minimum Zarf version needed to read and preserve their 
 - **Index handling:** Inspection and copying will distinguish complete image indexes from saved index files.
 - **Loss during legacy conversion:** Zarf will keep originals, reject unsupported conversions, and verify compatibility with supported consumers.
 - **Untrusted claims:** Source records will identify where evidence came from, and verification policies will determine whether to trust it.
-- **Registry differences:** Publication will confirm attachments and use safe fallback-index updates.
+- **Registry differences:** Publication will confirm attachments and use safe fallback-index updates. Because publication is enabled by default, a target registry that rejects artifact manifests or fallback-tag updates will stop deployment. The error will identify the registry and point operators to `--skip-referrers`.
 
 ## Test Plan
 
@@ -205,7 +220,8 @@ Packages will record the minimum Zarf version needed to read and preserve their 
 - Verify local and pinned OCI additions, source validation, missing or mismatched subjects, exact bytes, and deterministic wrappers.
 - Exercise generated SBOM inclusion defaults, inheritance, overrides, and skipped generation. Keep existing `sboms/` output and component behavior.
 - Copy, filter, archive, repackage, and convert packages while retaining attachments, source links, and shared index files. Check that index-evidence layers are copied as files. Missing or modified index files and a different deployed manifest will fail verification.
-- Exercise collection limits, missing required content, and integrity failures. Publish all attachment types to multiple repositories, including index evidence and complete indexes. Cover repeat publication, concurrent updates, registry failures, and both publication feature states.
+- Exercise collection limits, missing required content, and integrity failures. Publish all attachment types to multiple repositories, including index evidence and complete indexes. Cover repeat publication, concurrent updates, registry failures, and deployment with and without `--skip-referrers`.
+- With the `referrers` feature disabled, verify that creation rejects `referrers` declarations and skips collection, that deployment does not publish attachments, and that copying, filtering, and inspecting packages that contain attachments preserves and shows them.
 
 ## Drawbacks
 
